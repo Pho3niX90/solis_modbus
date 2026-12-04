@@ -46,6 +46,22 @@ FIRST_BYTE_DEADLINE_S = 0.5
 Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle | None]
 
 
+def _pdu_frame_size(decoder, data: bytes) -> int | None:
+    """RTU frame size of the frame starting at `data[0]` (its device id), None if no PDU has its function code.
+
+    Raises IndexError while bytes the size depends on have not arrived yet.
+
+    pymodbus 3.16 made `DecodePDU.lookupPduClass` private and moved the size calculation onto the
+    decoder, whose `calculateRtuFrameSize` returns 0 for an unknown function code. Older releases
+    have the lookup and size the frame on the PDU class.
+    """
+    if (lookup := getattr(decoder, "lookupPduClass", None)) is not None:  # pymodbus < 3.16
+        if not (pdu_class := lookup(data)):
+            return None
+        return pdu_class.calculateRtuFrameSize(data)
+    return decoder.calculateRtuFrameSize(data) or None
+
+
 def loop_call_later(delay_s: float, callback: Callable[[], None]) -> asyncio.TimerHandle | None:
     """Schedule `callback` on the running event loop; None (nothing scheduled) outside one."""
     try:
@@ -165,9 +181,7 @@ class ResyncFramerRTU(FramerRTU):
         if pending is not None and function_code not in (pending, pending | _EXCEPTION_RESPONSE_FLAG):
             return None
         try:
-            if not (pdu_class := self.decoder.lookupPduClass(data[offset:])):
-                return None
-            return pdu_class.calculateRtuFrameSize(data[offset:])
+            return _pdu_frame_size(self.decoder, data[offset:])
         except IndexError:  # function codes with a sub-function: it has not arrived yet
             return 0
 
