@@ -926,6 +926,7 @@ def _cancelled_request_error() -> ModbusIOException:
         pytest.param(lambda controller: controller.async_read_input_registers_with_exception(33000, 1), id="read_input_with_exception"),
         pytest.param(lambda controller: controller.async_read_holding_register(43000, 1), id="read_holding"),
         pytest.param(lambda controller: controller.async_read_holding_registers_with_exception(43000, 1), id="read_holding_with_exception"),
+        pytest.param(lambda controller: controller._execute_write_holding_register(43141, 1), id="write_single"),
         pytest.param(lambda controller: controller._execute_write_holding_registers(43141, [1, 2]), id="write_block"),
         pytest.param(lambda controller: controller.async_unit_answers(2), id="unit_probe"),
     ],

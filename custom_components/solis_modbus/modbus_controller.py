@@ -270,6 +270,7 @@ class ModbusController:
                 return result
         except Exception as e:
             _LOGGER.error(f"Failed to write holding register {register}: {str(e)}")
+            self._close_after_failed_request(e)
             return None
 
     async def _execute_write_holding_registers(self, start_register, values):
