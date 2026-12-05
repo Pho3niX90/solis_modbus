@@ -270,6 +270,11 @@ class ModbusController:
                 return result
         except Exception as e:
             _LOGGER.error(f"Failed to write holding register {register}: {str(e)}")
+            # Only a cancellation goes through the failed-request cleanup (which re-raises it), so the
+            # write worker stops on shutdown. Other errors keep the link, as before: an out-of-range value
+            # fails locally in pymodbus before any I/O and says nothing about the link.
+            if isinstance(e.__cause__, asyncio.CancelledError):
+                self._close_after_failed_request(e)
             return None
 
     async def _execute_write_holding_registers(self, start_register, values):
@@ -596,10 +601,14 @@ class ModbusController:
         return self.client.connected if self.client else False
 
     def _safe_close(self) -> None:
-        """Close the client if open, ignoring errors — clears stale state/responses."""
+        """Close the client, ignoring errors — clears stale state/responses.
+
+        Unconditional, as in ModbusClientManager.release_client: close() also cancels a pending pymodbus
+        reconnect, which connected=False hides. Left running, that reconnect opens a link of its own next to
+        the one check_connection opens, which a datalogger serving one connection at a time cannot take.
+        """
         try:
-            if getattr(self.client, "connected", False):
-                self.client.close()
+            self.client.close()
         except Exception:
             pass
 
@@ -618,14 +627,19 @@ class ModbusController:
         on the gateway nothing else depends on the socket, so it is closed (issue #577).
 
         Returns True when the link was left open after an unanswered request.
+
+        Raises asyncio.CancelledError when the request failed because its task was cancelled (Home Assistant
+        stopping, an entry unload or a caller's timeout). pymodbus reports that as ModbusIOException("Request
+        cancelled outside library."); swallowing it kept a cancelled poll running, and reconnecting, while
+        Home Assistant shut down.
         """
-        if isinstance(error, ModbusIOException):
-            if isinstance(self.client, AsyncModbusSerialClient):
-                return True
-            if self.connection_type == CONN_TYPE_RTU_TCP and self._client_manager.is_shared(self.connection_id):
-                return True
-        self._safe_close()
-        return False
+        shared_rtu_tcp = self.connection_type == CONN_TYPE_RTU_TCP and self._client_manager.is_shared(self.connection_id)
+        left_open = isinstance(error, ModbusIOException) and (isinstance(self.client, AsyncModbusSerialClient) or shared_rtu_tcp)
+        if not left_open:
+            self._safe_close()
+        if isinstance(error.__cause__, asyncio.CancelledError):
+            raise asyncio.CancelledError from error
+        return left_open
 
     def force_close(self):
         """Close the underlying client so a fresh connection can be established.
@@ -669,9 +683,14 @@ class ModbusController:
         This method releases the client reference in the ModbusClientManager.
         When all references are released, the manager will close the actual connection.
 
+        Idempotent: Home Assistant stopping closes the connection, and an unload after that must not release
+        a client reference a second time (it would close a link another inverter still shares).
+
         Returns:
             None
         """
+        if self._closed:
+            return
         self._closed = True
         manager = ModbusClientManager.get_instance()
         manager.release_client(self.connection_id)

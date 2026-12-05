@@ -2,6 +2,7 @@ import logging
 from unittest.mock import patch
 
 import pytest
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -296,3 +297,56 @@ def test_options_flow_base_matches_reload_flag():
     assert OPTIONS_FLOW_RELOADS == hasattr(config_entries, "OptionsFlowWithReload")
     if OPTIONS_FLOW_RELOADS:
         assert issubclass(ModbusOptionsFlowHandler, config_entries.OptionsFlowWithReload)
+
+
+@pytest.mark.asyncio
+async def test_home_assistant_stopping_stops_polling_and_closes_the_link(hass: HomeAssistant):
+    """HA does not unload entries when it stops. Without the stop listener the poll kept reconnecting
+    until the process exited, and a datalogger serving one connection could keep that session."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="SN123456",
+        data={
+            "host": "1.2.3.4",
+            "port": 502,
+            "slave": 1,
+            "inverter_serial": "SN123456",
+            "model": "S6-EH1P",
+            "has_v2": True,
+            "poll_interval_fast": 10,
+            "poll_interval_normal": 15,
+            "poll_interval_slow": 30,
+        },
+        title="Solis Inverter",
+    )
+    config_entry.add_to_hass(hass)
+
+    with (
+        patch("custom_components.solis_modbus.modbus_controller.ModbusController.connect", return_value=True),
+        patch("custom_components.solis_modbus.modbus_controller.ModbusController.connected", return_value=True),
+        patch(
+            "custom_components.solis_modbus.modbus_controller.ModbusController.async_read_input_register",
+            return_value=[1, 2, 3],
+        ),
+        patch("custom_components.solis_modbus.modbus_controller.ModbusController.process_write_queue"),
+        patch(
+            "custom_components.solis_modbus.modbus_controller.ModbusController.async_read_holding_register",
+            return_value=[1, 2, 3],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        runtime = config_entry.runtime_data
+
+        with patch("custom_components.solis_modbus.modbus_controller.ModbusClientManager") as manager_class:
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+            await hass.async_block_till_done()
+
+            assert runtime.data_retrieval._stopping is True
+            assert runtime.controller._closed is True
+            manager_class.get_instance.return_value.release_client.assert_called_once_with(runtime.controller.connection_id)
+
+            # An unload after the stop must not release the client a second time.
+            assert await hass.config_entries.async_unload(config_entry.entry_id)
+            await hass.async_block_till_done()
+            manager_class.get_instance.return_value.release_client.assert_called_once()
