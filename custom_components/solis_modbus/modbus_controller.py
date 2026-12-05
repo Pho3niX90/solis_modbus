@@ -270,7 +270,11 @@ class ModbusController:
                 return result
         except Exception as e:
             _LOGGER.error(f"Failed to write holding register {register}: {str(e)}")
-            self._close_after_failed_request(e)
+            # Only a cancellation goes through the failed-request cleanup (which re-raises it), so the
+            # write worker stops on shutdown. Other errors keep the link, as before: an out-of-range value
+            # fails locally in pymodbus before any I/O and says nothing about the link.
+            if isinstance(e.__cause__, asyncio.CancelledError):
+                self._close_after_failed_request(e)
             return None
 
     async def _execute_write_holding_registers(self, start_register, values):

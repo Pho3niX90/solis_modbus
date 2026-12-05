@@ -1,4 +1,5 @@
 import asyncio
+import struct
 import time
 import unittest
 from datetime import datetime
@@ -970,3 +971,12 @@ def test_close_connection_releases_the_client_once():
         controller.close_connection()
 
     manager_class.get_instance.return_value.release_client.assert_called_once_with(controller.connection_id)
+
+
+async def test_a_single_register_write_with_an_out_of_range_value_keeps_the_link():
+    """pymodbus fails such a write locally (struct.error) before any I/O; that says nothing about the link."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=struct.error("'H' format requires 0 <= number <= 65535"))
+
+    assert await controller._execute_write_holding_register(43141, 65536) is None
+
+    client.close.assert_not_called()
