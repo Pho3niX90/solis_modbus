@@ -3,12 +3,13 @@
 import asyncio
 import logging
 from datetime import datetime
+from functools import partial
 
 import voluptuous as vol
 from homeassistant.components.persistent_notification import async_create as pn_create
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ConfigEntryError, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceEntry
 
@@ -825,6 +826,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
         entry.runtime_data = None
         raise
 
+    # Home Assistant does not unload config entries when it stops, so without this the poll, write and
+    # reconnect tasks keep running until the process exits: a cancelled read is retried on a fresh
+    # connection, and the last one is only cut by the process exit. A datalogger that serves one
+    # connection at a time (S2-WL-ST) can then still hold that session when Home Assistant is back.
+    # async_listen, not async_listen_once: removing a one-time listener that already fired (an unload after
+    # the stop) logs an error. The stop event fires once anyway.
+    entry.async_on_unload(hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, partial(_async_stop_on_shutdown, entry)))
+
     # On Home Assistant 2025.8+ the options flow reloads the entry itself
     # (OptionsFlowWithReload), and reconfigure uses async_update_reload_and_abort.
     # An update listener on top of those makes HA warn and reload twice (#565),
@@ -1185,6 +1194,21 @@ def _migrate_essential_only_to_poll_profile(hass: HomeAssistant, config_entry: C
 
     hass.config_entries.async_update_entry(config_entry, data=data, options=options)
     _LOGGER.info("Migrated essential_only=%s to poll_profile='%s'", merged.get("essential_only", False), profile)
+
+
+async def _async_stop_on_shutdown(entry: ConfigEntry, _event: Event) -> None:
+    """Stop polling and close the Modbus link once when Home Assistant stops."""
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        return
+    try:
+        if runtime.data_retrieval is not None:
+            # Keep the repair issues: see DataRetrieval.async_stop.
+            await runtime.data_retrieval.async_stop(clear_issues=False)
+    finally:
+        # Also when stopping the poll raised: the link must be released either way.
+        _LOGGER.debug("Home Assistant is stopping: closing Modbus connection for entry %s", entry.entry_id)
+        runtime.controller.close_connection()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
