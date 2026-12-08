@@ -769,6 +769,12 @@ class DataRetrieval:
         self._polling_since = time.monotonic()
         await self.check_connection()
 
+        # Unload or reload stopped this instance during the connect wait. At startup this runs as the
+        # EVENT_HOMEASSISTANT_STARTED listener, not as _poll_task, so async_stop could not cancel it,
+        # and nothing would cancel what it starts below.
+        if self._stopping:
+            return
+
         # Start periodic polling
         self._unsub_listeners.append(async_track_time_interval(self.hass, self.check_connection, timedelta(minutes=2)))
         self._unsub_listeners.append(
