@@ -424,16 +424,22 @@ class DataRetrieval:
                     break
         return results if results else None
 
-    async def async_stop(self):
-        """Cancel all listeners and background tasks."""
+    async def async_stop(self, clear_issues: bool = True):
+        """Cancel all listeners and background tasks.
+
+        clear_issues=False when Home Assistant stops: the stop event comes before the issue registry is
+        saved, so deleting the repair issues then also wiped a user's "Ignore" on the issues active at that
+        moment. On unload and reload they are deleted, and raised again if they still apply.
+        """
         # Signal any in-flight reconnect loop to exit (it may be mid-backoff while
         # the datalogger is offline — otherwise it keeps spinning after unload).
         self._stopping = True
-        self._update_connection_issue(False)
-        self._update_not_ready_issue(False)
-        if self._entry_id is not None:
-            # A reload re-raises it if it still applies.
-            ir.async_delete_issue(self.hass, DOMAIN, f"serial_slave_id_{self._entry_id}")
+        if clear_issues:
+            self._update_connection_issue(False)
+            self._update_not_ready_issue(False)
+            if self._entry_id is not None:
+                # A reload re-raises it if it still applies.
+                ir.async_delete_issue(self.hass, DOMAIN, f"serial_slave_id_{self._entry_id}")
 
         # Clean up the startup listener only if it hasn't fired yet
         if self._startup_unsub:

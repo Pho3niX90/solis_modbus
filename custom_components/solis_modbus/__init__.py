@@ -1201,10 +1201,14 @@ async def _async_stop_on_shutdown(entry: ConfigEntry, _event: Event) -> None:
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         return
-    if runtime.data_retrieval is not None:
-        await runtime.data_retrieval.async_stop()
-    _LOGGER.debug("Home Assistant is stopping: closing Modbus connection for entry %s", entry.entry_id)
-    runtime.controller.close_connection()
+    try:
+        if runtime.data_retrieval is not None:
+            # Keep the repair issues: see DataRetrieval.async_stop.
+            await runtime.data_retrieval.async_stop(clear_issues=False)
+    finally:
+        # Also when stopping the poll raised: the link must be released either way.
+        _LOGGER.debug("Home Assistant is stopping: closing Modbus connection for entry %s", entry.entry_id)
+        runtime.controller.close_connection()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):

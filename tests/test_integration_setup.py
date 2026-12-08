@@ -6,6 +6,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.solis_modbus.client_manager import ModbusClientManager
 from custom_components.solis_modbus.const import DOMAIN
 from custom_components.solis_modbus.data.enums import InverterFeature
 
@@ -338,15 +339,19 @@ async def test_home_assistant_stopping_stops_polling_and_closes_the_link(hass: H
         await hass.async_block_till_done()
         runtime = config_entry.runtime_data
 
-        with patch("custom_components.solis_modbus.modbus_controller.ModbusClientManager") as manager_class:
+        # A spy on the real manager, not a mock: the client must really be released, and a mock would leave
+        # "1.2.3.4:502" in the singleton for the rest of the session.
+        manager = ModbusClientManager.get_instance()
+        with patch.object(manager, "release_client", wraps=manager.release_client) as release_client:
             hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
             await hass.async_block_till_done()
 
             assert runtime.data_retrieval._stopping is True
             assert runtime.controller._closed is True
-            manager_class.get_instance.return_value.release_client.assert_called_once_with(runtime.controller.connection_id)
+            release_client.assert_called_once_with(runtime.controller.connection_id)
+            assert runtime.controller.connection_id not in manager._clients
 
             # An unload after the stop must not release the client a second time.
             assert await hass.config_entries.async_unload(config_entry.entry_id)
             await hass.async_block_till_done()
-            manager_class.get_instance.return_value.release_client.assert_called_once()
+            release_client.assert_called_once()

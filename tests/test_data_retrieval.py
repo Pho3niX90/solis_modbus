@@ -565,3 +565,21 @@ async def test_async_stop_cancels_write_queue_task():
 
     assert task.cancelled()
     assert retrieval._write_task is None
+
+
+async def test_async_stop_on_shutdown_keeps_repair_issues():
+    """The stop event comes before the issue registry is saved: deleting the issues then wiped a user's
+    "Ignore" on them at every restart. Unload (the default) still deletes them."""
+    retrieval, _ = _make_stale_watchdog_fixture(None)
+    retrieval._entry_id = "entry1"
+
+    with patch("custom_components.solis_modbus.data_retrieval.ir") as ir:
+        await retrieval.async_stop(clear_issues=False)
+        ir.async_delete_issue.assert_not_called()
+
+    retrieval, _ = _make_stale_watchdog_fixture(None)
+    retrieval._entry_id = "entry1"
+    retrieval._issue_raised = True
+    with patch("custom_components.solis_modbus.data_retrieval.ir") as ir:
+        await retrieval.async_stop()
+        assert ir.async_delete_issue.called

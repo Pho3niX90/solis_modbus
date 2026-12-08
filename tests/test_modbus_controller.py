@@ -980,3 +980,28 @@ async def test_a_single_register_write_with_an_out_of_range_value_keeps_the_link
     assert await controller._execute_write_holding_register(43141, 65536) is None
 
     client.close.assert_not_called()
+
+
+async def test_a_cancelled_request_is_logged_at_debug_level(caplog):
+    """Every Home Assistant stop and reload cancels in-flight requests; that is no error."""
+    controller, _client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=_cancelled_request_error())
+
+    with caplog.at_level("DEBUG"), pytest.raises(asyncio.CancelledError):
+        await controller.async_read_input_register(33000, 1)
+
+    assert "Request cancelled outside library" in caplog.text
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+
+
+async def test_write_worker_stops_when_a_write_is_cancelled():
+    """On shutdown the write worker is cancelled mid-write: pymodbus wraps that in ModbusIOException, and the
+    worker must end instead of swallowing it and waiting for the next write."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=_cancelled_request_error())
+    controller.connect = AsyncMock(return_value=True)
+    controller.connected = MagicMock(return_value=True)
+    controller.write_queue.put_nowait(([(43141, 1, False)], time.monotonic()))
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(controller.process_write_queue(), timeout=2)
+
+    client.write_register.assert_awaited_once()
