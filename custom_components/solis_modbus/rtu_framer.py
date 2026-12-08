@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from pymodbus.exceptions import ModbusException
 from pymodbus.framer import FramerRTU
 from pymodbus.pdu import ModbusPDU
 
@@ -49,13 +50,14 @@ Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle | None]
 def _pdu_frame_size(decoder, data: bytes) -> int | None:
     """RTU frame size of the frame starting at `data[0]` (its device id), None if no PDU has its function code.
 
-    Raises IndexError while bytes the size depends on have not arrived yet.
+    Raises IndexError (or returns 0 on pymodbus < 3.16.2) while bytes the size depends on have not
+    arrived yet.
 
-    pymodbus 3.16 made `DecodePDU.lookupPduClass` private and moved the size calculation onto the
+    pymodbus 3.16.2 made `DecodePDU.lookupPduClass` private and moved the size calculation onto the
     decoder, whose `calculateRtuFrameSize` returns 0 for an unknown function code. Older releases
     have the lookup and size the frame on the PDU class.
     """
-    if (lookup := getattr(decoder, "lookupPduClass", None)) is not None:  # pymodbus < 3.16
+    if (lookup := getattr(decoder, "lookupPduClass", None)) is not None:  # pymodbus < 3.16.2
         if not (pdu_class := lookup(data)):
             return None
         return pdu_class.calculateRtuFrameSize(data)
@@ -182,7 +184,7 @@ class ResyncFramerRTU(FramerRTU):
             return None
         try:
             return _pdu_frame_size(self.decoder, data[offset:])
-        except IndexError:  # function codes with a sub-function: it has not arrived yet
+        except IndexError:  # size-determining bytes (e.g. byte count or sub-function) have not arrived yet
             return 0
 
     def _decode_frame(self, frame: bytes) -> ModbusPDU | None:
@@ -190,7 +192,10 @@ class ResyncFramerRTU(FramerRTU):
         received_crc = int.from_bytes(frame[-_CRC_BYTES:], "big")
         if not self.check_CRC(frame[:-_CRC_BYTES], received_crc):
             return None
-        pdu = self.decoder.decode(frame[1:-_CRC_BYTES])
+        try:
+            pdu = self.decoder.decode(frame[1:-_CRC_BYTES])
+        except ModbusException:
+            return None
         if pdu is not None:
             pdu.dev_id = frame[0]
             pdu.transaction_id = 0

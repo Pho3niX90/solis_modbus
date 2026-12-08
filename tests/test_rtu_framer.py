@@ -6,6 +6,7 @@ buffer over, cut the consumed length). The vectors were captured on a live RS-48
 """
 
 import pytest
+from pymodbus.exceptions import ModbusIOException
 from pymodbus.framer import FramerRTU
 from pymodbus.pdu import DecodePDU
 from pymodbus.pdu.register_message import (
@@ -554,3 +555,66 @@ def test_without_a_running_event_loop_the_framer_works_and_arms_no_timer():
     assert (used_len, pdu) == (len(BIT_SLIPPED), None)
     assert pdu_after is not None and pdu_after.registers == [0xAA55]
     assert attempts.ended == []
+
+
+class StubDecoder316:
+    """pymodbus >= 3.16.2-shaped decoder: no `lookupPduClass`, sizer on the decoder, `decode` raises on error."""
+
+    def __init__(self) -> None:
+        self._real = DecodePDU(False)
+
+    def calculateRtuFrameSize(self, data: bytes) -> int:  # noqa: N802 - pymodbus API name
+        function_code = data[1]
+        if function_code == 0x04:
+            return data[2] + 5  # raises IndexError before the byte-count byte arrives
+        if function_code == 0x11:
+            return data[2] + 5
+        return 0  # unknown function code
+
+    def decode(self, frame: bytes):
+        if frame[0] == 0x11:
+            raise ModbusIOException("malformed report-server-id PDU")
+        return self._real.decode(frame)
+
+    def encode(self, message):
+        return self._real.encode(message)
+
+
+@pytest.mark.parametrize("deliver", DELIVERIES)
+def test_pymodbus_316_decoder_decodes_valid_frame_behind_junk(deliver):
+    framer = ResyncFramerRTU(StubDecoder316())
+    framer.buildFrame(read_input_request())
+
+    pdu, _ = receive(framer, deliver(READ_ANSWER_WITH_JUNK))
+
+    assert pdu is not None and (pdu.dev_id, pdu.registers) == (DEVICE_ID, [0xAA55])
+
+
+def test_pymodbus_316_decoder_keeps_partial_frame_on_index_error():
+    framer = ResyncFramerRTU(StubDecoder316())
+    framer.buildFrame(read_input_request())
+
+    used_len, pdu = framer.handleFrame(bytes.fromhex("01 04"), DEVICE_ID, 0)
+
+    assert (used_len, pdu) == (0, None)
+
+
+def test_pymodbus_316_decoder_treats_zero_size_unknown_function_code_as_junk():
+    framer = ResyncFramerRTU(StubDecoder316())
+
+    pdu, left_over = receive(framer, whole(bytes.fromhex("01 55 00 00 00 00")))
+
+    assert pdu is None
+    assert left_over == b""
+
+
+def test_pymodbus_316_decoder_catches_modbus_exception_and_keeps_scanning():
+    framer = ResyncFramerRTU(StubDecoder316())
+    bad_frame = crc_appended("01 11 00")
+
+    pdu_only, left_over = receive(framer, whole(bad_frame))
+    assert pdu_only is None
+    assert left_over == b""
+
+    pdu_after, _ = receive(framer, whole(bad_frame + READ_ANSWER))
+    assert pdu_after is not None and (pdu_after.dev_id, pdu_after.registers) == (DEVICE_ID, [0xAA55])
