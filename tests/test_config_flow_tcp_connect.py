@@ -76,9 +76,9 @@ class _FakeLogger:
             await self._server.wait_closed()
 
 
-def _short_timeout_client(host, port, timeout, retries):
+def _short_timeout_client(host, port, timeout, retries, reconnect_delay=0):
     """The real client, without production's 5 s timeout and 1 retry."""
-    return AsyncModbusTcpClient(host=host, port=port, timeout=0.2, retries=0)
+    return AsyncModbusTcpClient(host=host, port=port, timeout=0.2, retries=0, reconnect_delay=reconnect_delay)
 
 
 async def _validate_against(logger: _FakeLogger):

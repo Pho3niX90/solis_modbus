@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pymodbus.client import AsyncModbusTcpClient
+from pymodbus.exceptions import ModbusIOException
 
 from custom_components.solis_modbus.client_manager import ModbusClientManager
 from custom_components.solis_modbus.const import CONN_TYPE_TCP
@@ -276,9 +277,9 @@ async def test_reload_leaves_no_connection_parked_on_a_one_connection_gateway(so
         hass.is_running = False
         groups = [*_groups(PollSpeed.FAST, 33000, 33100), *_groups(PollSpeed.NORMAL, 34000), *_groups(PollSpeed.SLOW, 35000)]
 
-        def short_timeout_client(host, port, timeout, retries):
+        def short_timeout_client(host, port, timeout, retries, reconnect_delay=0):
             # pymodbus close() does not abort a pending request; shorten its wait (production: 5 s, 1 retry)
-            return AsyncModbusTcpClient(host=host, port=port, timeout=0.5, retries=0)
+            return AsyncModbusTcpClient(host=host, port=port, timeout=0.5, retries=0, reconnect_delay=reconnect_delay)
 
         with patch("custom_components.solis_modbus.client_manager.AsyncModbusTcpClient", side_effect=short_timeout_client):
             controller = ModbusController(hass, MagicMock(), sensor_groups=groups, connection_type=CONN_TYPE_TCP, host=HOST, port=port)
@@ -386,3 +387,66 @@ async def test_no_reconnect_is_started_once_stopping_or_disabled(rig):
 
     retrieval.hass.async_create_background_task.assert_not_called()
     assert client.connects == 0
+
+
+async def test_shared_tcp_slave_timeout_keeps_link_open_for_master():
+    """Issue #592: one slave timing out on a shared Modbus TCP link must not drop the master."""
+    client = _FakeClient()
+    seen: list[tuple[int, int]] = []
+    slave_started = asyncio.Event()
+    release_slave = asyncio.Event()
+
+    async def scripted_read(address, count, device_id):
+        if not client.connected:
+            raise ConnectionError("Not connected")
+        seen.append((device_id, address))
+        if device_id == 2 and address == 33000:
+            slave_started.set()
+            await release_slave.wait()
+            raise ModbusIOException("No response received after 1 retries, continue with next request")
+        return MagicMock(isError=lambda: False, registers=[1] * count)
+
+    client.read_input_registers = scripted_read
+    client.read_holding_registers = scripted_read
+
+    with patch("custom_components.solis_modbus.client_manager.AsyncModbusTcpClient", return_value=client):
+        hass = MagicMock()
+        hass.is_running = False
+        hass.async_create_background_task = MagicMock(side_effect=lambda coro, name: asyncio.get_running_loop().create_task(coro))
+        master = ModbusController(
+            hass,
+            MagicMock(),
+            sensor_groups=_groups(PollSpeed.FAST, 43110, 43120),
+            connection_type=CONN_TYPE_TCP,
+            host=HOST,
+            port=502,
+            device_id=1,
+        )
+        slave = ModbusController(
+            hass,
+            MagicMock(),
+            sensor_groups=_groups(PollSpeed.FAST, 33000, 33100),
+            connection_type=CONN_TYPE_TCP,
+            host=HOST,
+            port=502,
+            device_id=2,
+        )
+
+    master_retrieval = DataRetrieval(hass, master)
+    slave_retrieval = DataRetrieval(hass, slave)
+
+    with patch("custom_components.solis_modbus.data_retrieval.cache_save"), patch("custom_components.solis_modbus.data_retrieval.notify_register_update"):
+        slave_task = asyncio.create_task(slave_retrieval.modbus_update_fast())
+        await slave_started.wait()
+        # Master starts and queues on the shared poll_lock while slave holds it.
+        master_task = asyncio.create_task(master_retrieval.modbus_update_fast())
+        await _settle()
+        release_slave.set()
+        await asyncio.gather(slave_task, master_task)
+
+    # Socket stayed open; slave stopped its batch after 33000 while master read all its groups.
+    assert client.closes == 0
+    assert client.connected is True
+    assert slave.last_read_unanswered is True
+    assert master.last_read_unanswered is False
+    assert seen == [(2, 33000), (1, 43110), (1, 43120)]

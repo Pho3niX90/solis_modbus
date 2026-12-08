@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import time
 import unittest
 from datetime import datetime
@@ -860,10 +861,64 @@ async def test_serial_send_errors_close_a_pymodbus_serial_client():
 
 async def test_failed_requests_close_a_tcp_client():
     controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    controller._client_manager.is_shared.return_value = False
 
     await _fail_every_kind_of_request(controller)
 
     assert client.close.call_count == 4
+    assert controller.last_read_unanswered is False
+
+
+async def test_unanswered_requests_leave_a_shared_tcp_link_open():
+    """Issue #592: one inverter timing out on a shared Modbus TCP link must not close the socket under the others."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    controller._client_manager.is_shared.return_value = True
+
+    await _fail_every_kind_of_request(controller)
+
+    client.close.assert_not_called()
+    controller._client_manager.is_shared.assert_called_with("1.2.3.4:502")
+    await controller.async_read_input_registers_with_exception(33000, 1)
+    assert controller.last_read_unanswered is True
+
+
+async def test_send_errors_close_a_shared_tcp_link():
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=OSError("write failed"))
+    controller._client_manager.is_shared.return_value = True
+
+    await _fail_every_kind_of_request(controller)
+
+    assert client.close.call_count == 4
+    assert controller.last_read_unanswered is False
+
+
+async def test_queued_read_skips_cleanly_when_link_closes_before_lock_acquired(caplog):
+    """If another controller closes the shared client while a read waits on poll_lock, skip instead of raising Not connected."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    lock = asyncio.Lock()
+    controller.poll_lock = lock
+    controller.last_read_unanswered = True
+
+    for method_name, reader in (
+        ("read_input_registers", controller.async_read_input_registers_with_exception),
+        ("read_holding_registers", controller.async_read_holding_registers_with_exception),
+    ):
+        client.connected = True
+        getattr(client, method_name).reset_mock()
+        controller.last_read_unanswered = True
+        await lock.acquire()
+        task = asyncio.create_task(reader(33000, 1))
+        await asyncio.sleep(0)  # passes connect() outside lock, now waiting on poll_lock
+        client.connected = False
+        lock.release()
+        with caplog.at_level(logging.ERROR):
+            caplog.clear()
+            regs, exc = await task
+
+        assert (regs, exc) == (None, None)
+        assert controller.last_read_unanswered is False
+        getattr(client, method_name).assert_not_called()
+        assert caplog.records == []
 
 
 async def test_failed_requests_close_an_esphome_serial_proxy_client():
