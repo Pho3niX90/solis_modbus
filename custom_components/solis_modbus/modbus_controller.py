@@ -72,6 +72,20 @@ def _exception_code_from_modbus_result(result) -> int | None:
     return getattr(result, "exception_code", None)
 
 
+def _was_cancelled(error: BaseException) -> bool:
+    """True when pymodbus failed a request because its task was cancelled.
+
+    pymodbus wraps the cancellation in ModbusIOException("Request cancelled outside library."). That happens on
+    every Home Assistant stop and entry reload, so it is no error worth logging as one.
+    """
+    return isinstance(error.__cause__, asyncio.CancelledError)
+
+
+def _log_failure(error: BaseException, message: str) -> None:
+    """Log a failed request as an error, or at debug level when it was only cancelled."""
+    (_LOGGER.debug if _was_cancelled(error) else _LOGGER.error)(message)
+
+
 class ModbusController:
     def __init__(
         self,
@@ -269,7 +283,12 @@ class ModbusController:
 
                 return result
         except Exception as e:
-            _LOGGER.error(f"Failed to write holding register {register}: {str(e)}")
+            _log_failure(e, f"Failed to write holding register {register}: {str(e)}")
+            # Only a cancellation goes through the failed-request cleanup (which re-raises it), so the
+            # write worker stops on shutdown. Other errors keep the link, as before: an out-of-range value
+            # fails locally in pymodbus before any I/O and says nothing about the link.
+            if _was_cancelled(e):
+                self._close_after_failed_request(e)
             return None
 
     async def _execute_write_holding_registers(self, start_register, values):
@@ -306,14 +325,15 @@ class ModbusController:
                         notify_register_update(self.hass, self, reg_addr, value)
                     return result
                 except Exception as write_error:
-                    _LOGGER.error(
+                    _log_failure(
+                        write_error,
                         f"({self.host}.{self.device_id}) Exception during write holding registers "
-                        f"{start_register}-{start_register + len(values) - 1}: {str(write_error)}"
+                        f"{start_register}-{start_register + len(values) - 1}: {str(write_error)}",
                     )
                     self._close_after_failed_request(write_error)
                     return None
         except Exception as e:
-            _LOGGER.error(f"({self.host}.{self.device_id}) Failed to write holding registers {start_register}-{start_register + len(values) - 1}: {str(e)}")
+            _log_failure(e, f"({self.host}.{self.device_id}) Failed to write holding registers {start_register}-{start_register + len(values) - 1}: {str(e)}")
             return None
 
     async def async_write_holding_register(self, register, value):
@@ -402,7 +422,7 @@ class ModbusController:
             except Exception as e:
                 # Log the exception, close connection, and return error
                 error_msg = str(e)
-                log_fn = _LOGGER.debug if quiet else _LOGGER.error
+                log_fn = _LOGGER.debug if quiet or _was_cancelled(e) else _LOGGER.error
                 log_fn(f"({self.host}.{self.device_id}) Exception reading input registers at {register}: {error_msg}")
                 self.last_read_unanswered = self._close_after_failed_request(e)
                 return None, None
@@ -420,7 +440,7 @@ class ModbusController:
                 return None, None
             return await self._async_read_input_register_raw_detailed(register, count, quiet=False)
         except Exception as e:
-            _LOGGER.error(f"({self.host}.{self.device_id}) Exception while reading input registers starting at {register} (count={count}): {str(e)}")
+            _log_failure(e, f"({self.host}.{self.device_id}) Exception while reading input registers starting at {register} (count={count}): {str(e)}")
             return None, None
 
     async def async_read_input_register(self, register, count):
@@ -442,7 +462,7 @@ class ModbusController:
                 return None
             return await self._async_read_input_register_raw(register, count)
         except Exception as e:
-            _LOGGER.error(f"({self.host}.{self.device_id}) Exception while reading input registers starting at {register} (count={count}): {str(e)}")
+            _log_failure(e, f"({self.host}.{self.device_id}) Exception while reading input registers starting at {register} (count={count}): {str(e)}")
             return None
 
     async def _async_read_holding_register_raw_detailed(self, register: int, count: int, *, quiet: bool = False) -> tuple[list[int] | None, int | None]:
@@ -473,7 +493,7 @@ class ModbusController:
             except Exception as e:
                 # Log the exception, close connection, and return error
                 error_msg = str(e)
-                log_fn = _LOGGER.debug if quiet else _LOGGER.error
+                log_fn = _LOGGER.debug if quiet or _was_cancelled(e) else _LOGGER.error
                 log_fn(f"({self.host}.{self.device_id}) Exception reading holding registers at {register}: {error_msg}")
                 self.last_read_unanswered = self._close_after_failed_request(e)
                 return None, None
@@ -490,7 +510,7 @@ class ModbusController:
                 return None, None
             return await self._async_read_holding_register_raw_detailed(register, count, quiet=False)
         except Exception as e:
-            _LOGGER.error(f"({self.host}.{self.device_id}) Exception while reading holding registers starting at {register} (count={count}): {str(e)}")
+            _log_failure(e, f"({self.host}.{self.device_id}) Exception while reading holding registers starting at {register} (count={count}): {str(e)}")
             return None, None
 
     async def async_read_holding_register(self, register, count):
@@ -512,7 +532,7 @@ class ModbusController:
                 return None
             return await self._async_read_holding_register_raw(register, count)
         except Exception as e:
-            _LOGGER.error(f"({self.host}.{self.device_id}) Exception while reading holding registers starting at {register} (count={count}): {str(e)}")
+            _log_failure(e, f"({self.host}.{self.device_id}) Exception while reading holding registers starting at {register} (count={count}): {str(e)}")
             return None
 
     def _log_skipped_read(self, kind: str, register: int, count: int) -> None:
@@ -596,10 +616,14 @@ class ModbusController:
         return self.client.connected if self.client else False
 
     def _safe_close(self) -> None:
-        """Close the client if open, ignoring errors — clears stale state/responses."""
+        """Close the client, ignoring errors — clears stale state/responses.
+
+        Unconditional, as in ModbusClientManager.release_client: close() also cancels a pending pymodbus
+        reconnect, which connected=False hides. Left running, that reconnect opens a link of its own next to
+        the one check_connection opens, which a datalogger serving one connection at a time cannot take.
+        """
         try:
-            if getattr(self.client, "connected", False):
-                self.client.close()
+            self.client.close()
         except Exception:
             pass
 
@@ -618,14 +642,19 @@ class ModbusController:
         on the gateway nothing else depends on the socket, so it is closed (issue #577).
 
         Returns True when the link was left open after an unanswered request.
+
+        Raises asyncio.CancelledError when the request failed because its task was cancelled (Home Assistant
+        stopping, an entry unload or a caller's timeout). pymodbus reports that as ModbusIOException("Request
+        cancelled outside library."); swallowing it kept a cancelled poll running, and reconnecting, while
+        Home Assistant shut down.
         """
-        if isinstance(error, ModbusIOException):
-            if isinstance(self.client, AsyncModbusSerialClient):
-                return True
-            if self.connection_type == CONN_TYPE_RTU_TCP and self._client_manager.is_shared(self.connection_id):
-                return True
-        self._safe_close()
-        return False
+        shared_rtu_tcp = self.connection_type == CONN_TYPE_RTU_TCP and self._client_manager.is_shared(self.connection_id)
+        left_open = isinstance(error, ModbusIOException) and (isinstance(self.client, AsyncModbusSerialClient) or shared_rtu_tcp)
+        if not left_open:
+            self._safe_close()
+        if _was_cancelled(error):
+            raise asyncio.CancelledError from error
+        return left_open
 
     def force_close(self):
         """Close the underlying client so a fresh connection can be established.
@@ -669,9 +698,14 @@ class ModbusController:
         This method releases the client reference in the ModbusClientManager.
         When all references are released, the manager will close the actual connection.
 
+        Idempotent: Home Assistant stopping closes the connection, and an unload after that must not release
+        a client reference a second time (it would close a link another inverter still shares).
+
         Returns:
             None
         """
+        if self._closed:
+            return
         self._closed = True
         manager = ModbusClientManager.get_instance()
         manager.release_client(self.connection_id)
