@@ -555,6 +555,27 @@ async def test_poll_controller_starts_write_queue_as_background_task():
     assert retrieval._write_task is hass.async_create_background_task.return_value
 
 
+async def test_poll_controller_stopped_during_connect_wait_starts_nothing():
+    """At startup poll_controller runs as the started-event listener, not as _poll_task, so
+    async_stop cannot cancel it. Stopped while it waits for the connection, it must not start
+    polling or the write queue afterwards: nothing would cancel them until HA restarts."""
+    retrieval, _ = _make_stale_watchdog_fixture(None)
+    hass = retrieval.hass
+
+    async def stop_during_wait(*_args):
+        await retrieval.async_stop()
+
+    retrieval.check_connection = AsyncMock(side_effect=stop_during_wait)
+
+    with patch("custom_components.solis_modbus.data_retrieval.async_track_time_interval") as track:
+        await retrieval.poll_controller(event=MagicMock())
+
+    track.assert_not_called()
+    hass.async_create_background_task.assert_not_called()
+    assert retrieval._unsub_listeners == []
+    assert retrieval._write_task is None
+
+
 async def test_async_stop_cancels_write_queue_task():
     """Unload/reload still cancels the write queue task itself and waits for it."""
     retrieval, _ = _make_stale_watchdog_fixture(None)
@@ -565,3 +586,21 @@ async def test_async_stop_cancels_write_queue_task():
 
     assert task.cancelled()
     assert retrieval._write_task is None
+
+
+async def test_async_stop_on_shutdown_keeps_repair_issues():
+    """The stop event comes before the issue registry is saved: deleting the issues then wiped a user's
+    "Ignore" on them at every restart. Unload (the default) still deletes them."""
+    retrieval, _ = _make_stale_watchdog_fixture(None)
+    retrieval._entry_id = "entry1"
+
+    with patch("custom_components.solis_modbus.data_retrieval.ir") as ir:
+        await retrieval.async_stop(clear_issues=False)
+        ir.async_delete_issue.assert_not_called()
+
+    retrieval, _ = _make_stale_watchdog_fixture(None)
+    retrieval._entry_id = "entry1"
+    retrieval._issue_raised = True
+    with patch("custom_components.solis_modbus.data_retrieval.ir") as ir:
+        await retrieval.async_stop()
+        assert ir.async_delete_issue.called

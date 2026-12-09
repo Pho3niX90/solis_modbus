@@ -1,11 +1,13 @@
 import asyncio
 import logging
+import struct
 import time
 import unittest
 from datetime import datetime
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
+import pytest
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
 
@@ -796,6 +798,7 @@ def _controller_failing_requests(client_spec, connection_type, error=None):
     """A connected controller whose every request raises like a pymodbus request that got no answer."""
     error = error or ModbusIOException("No response received after 3 retries, continue with next request")
     manager = MagicMock()
+    manager.is_shared.return_value = False
     manager.inter_frame_wait = AsyncMock()
     lock = MagicMock()
     lock.__aenter__ = AsyncMock(return_value=None)
@@ -960,3 +963,112 @@ async def test_send_errors_close_an_rtu_over_tcp_link():
     await _fail_every_kind_of_request(controller)
 
     assert client.close.call_count == 4
+
+
+def _cancelled_request_error() -> ModbusIOException:
+    """What pymodbus raises when the task awaiting an answer is cancelled (Home Assistant stopping, unload)."""
+    try:
+        try:
+            raise asyncio.CancelledError
+        except asyncio.CancelledError as exc:
+            raise ModbusIOException("Request cancelled outside library.") from exc
+    except ModbusIOException as error:
+        return error
+
+
+@pytest.mark.parametrize(
+    "request_kind",
+    [
+        pytest.param(lambda controller: controller.async_read_input_register(33000, 1), id="read_input"),
+        pytest.param(lambda controller: controller.async_read_input_registers_with_exception(33000, 1), id="read_input_with_exception"),
+        pytest.param(lambda controller: controller.async_read_holding_register(43000, 1), id="read_holding"),
+        pytest.param(lambda controller: controller.async_read_holding_registers_with_exception(43000, 1), id="read_holding_with_exception"),
+        pytest.param(lambda controller: controller._execute_write_holding_register(43141, 1), id="write_single"),
+        pytest.param(lambda controller: controller._execute_write_holding_registers(43141, [1, 2]), id="write_block"),
+        pytest.param(lambda controller: controller.async_unit_answers(2), id="unit_probe"),
+    ],
+)
+@pytest.mark.parametrize("connection_type", [CONN_TYPE_TCP, CONN_TYPE_RTU_TCP])
+@pytest.mark.parametrize("shared", [False, True])
+async def test_a_cancelled_request_is_cancelled_not_retried_on_a_new_link(request_kind, connection_type, shared):
+    """A cancelled poll must stop: before, the ModbusIOException was swallowed and the next group reconnected."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, connection_type, error=_cancelled_request_error())
+    controller._client_manager.is_shared.return_value = shared
+
+    with pytest.raises(asyncio.CancelledError):
+        await request_kind(controller)
+
+    if shared:
+        client.close.assert_not_called()
+    else:
+        client.close.assert_called_once()
+
+
+async def test_a_cancelled_request_on_serial_is_cancelled_and_leaves_the_port_open():
+    controller, client = _controller_failing_requests(AsyncModbusSerialClient, CONN_TYPE_SERIAL, error=_cancelled_request_error())
+
+    with pytest.raises(asyncio.CancelledError):
+        await controller.async_read_input_register(33000, 1)
+
+    client.close.assert_not_called()
+
+
+async def test_failed_request_closes_a_tcp_client_pymodbus_already_disconnected():
+    """The close must not depend on client.connected: pymodbus may already have dropped the link itself."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+
+    async def disconnect_during_read(**kwargs):
+        client.connected = False
+        raise ModbusIOException("No response received, connection closed")
+
+    client.read_input_registers.side_effect = disconnect_during_read
+
+    await controller.async_read_input_register(33000, 1)
+
+    client.read_input_registers.assert_awaited_once()
+    client.close.assert_called_once()
+
+
+def test_close_connection_releases_the_client_once():
+    """Home Assistant stopping closes the link; a later unload must not release a shared client again."""
+    controller, _client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+
+    with patch("custom_components.solis_modbus.modbus_controller.ModbusClientManager") as manager_class:
+        controller.close_connection()
+        controller.close_connection()
+
+    manager_class.get_instance.return_value.release_client.assert_called_once_with(controller.connection_id)
+
+
+async def test_a_single_register_write_with_an_out_of_range_value_keeps_the_link():
+    """pymodbus fails such a write locally (struct.error) before any I/O; that says nothing about the link."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=struct.error("'H' format requires 0 <= number <= 65535"))
+
+    assert await controller._execute_write_holding_register(43141, 65536) is None
+
+    client.close.assert_not_called()
+
+
+async def test_a_cancelled_request_is_logged_at_debug_level(caplog):
+    """Every Home Assistant stop and reload cancels in-flight requests; that is no error."""
+    controller, _client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=_cancelled_request_error())
+
+    with caplog.at_level("DEBUG"), pytest.raises(asyncio.CancelledError):
+        await controller.async_read_input_register(33000, 1)
+
+    assert "Request cancelled outside library" in caplog.text
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
+
+
+async def test_write_worker_stops_when_a_write_is_cancelled():
+    """On shutdown the write worker is cancelled mid-write: pymodbus wraps that in ModbusIOException, and the
+    worker must end instead of swallowing it and waiting for the next write."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=_cancelled_request_error())
+    controller.connect = AsyncMock(return_value=True)
+    controller.connected = MagicMock(return_value=True)
+    controller.write_queue.put_nowait(([(43141, 1, False)], time.monotonic()))
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(controller.process_write_queue(), timeout=2)
+
+    client.write_register.assert_awaited_once()
