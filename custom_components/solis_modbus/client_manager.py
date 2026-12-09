@@ -57,14 +57,15 @@ def create_tcp_client(host: str, port: int, *, rtu: bool = False) -> AsyncModbus
     gets the resync framer that finds the answer behind stray bytes. Without `early_end`: the
     gateway's baud rate is unknown, so attempts end only by the client timeout.
     """
-    kwargs = {"host": host, "port": port, "timeout": TCP_TIMEOUT_S, "retries": TCP_RETRIES}
+    # reconnect_delay=0, as on serial: check_connection is the sole owner of reconnection (#527,
+    # #592). When several inverters share a TCP or RTU-over-TCP gateway, a lost frame leaves the
+    # socket open (see ModbusController._close_after_failed_request), so pymodbus drops a dead
+    # link itself after retries+5 consecutive unanswered requests (6 at retries=1, roughly a
+    # minute at a 5 s timeout), and its own reconnect would race check_connection (opening extra
+    # sockets on one-connection gateways and bypassing connection_count / the blank-image check).
+    kwargs = {"host": host, "port": port, "timeout": TCP_TIMEOUT_S, "retries": TCP_RETRIES, "reconnect_delay": 0}
     if rtu:
-        # reconnect_delay=0, as on serial: when several inverters share the gateway a lost RS485 frame
-        # leaves the socket open (see ModbusController._close_after_failed_request), so pymodbus drops
-        # the link itself after retries+4 unanswered requests in a row (6 at retries=1, roughly a
-        # minute at a 5 s timeout), and its own reconnect would race check_connection.
         kwargs["framer"] = FramerType.RTU
-        kwargs["reconnect_delay"] = 0
     client = AsyncModbusTcpClient(**kwargs)
     if rtu:
         # `ctx.framer` is a plain attribute of pymodbus's transaction manager (3.11.4 - 3.13.1).
@@ -82,7 +83,7 @@ def _no_early_end() -> None:
 
 def create_serial_client(serial_port: str, baudrate: int, bytesize: int, parity: str, stopbits: int) -> AsyncModbusSerialClient:
     """Create a pymodbus serial client that resyncs past junk and ends failed attempts early."""
-    # reconnect_delay=0: pymodbus drops the port itself after retries+4 unanswered requests in a row. Its
+    # reconnect_delay=0: pymodbus drops the port itself after retries+5 unanswered requests in a row. Its
     # own reconnect would then race the integration's check_connection watchdog, the only place that connects.
     client = AsyncModbusSerialClient(
         port=serial_port,

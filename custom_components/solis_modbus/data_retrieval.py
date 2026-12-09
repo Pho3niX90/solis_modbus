@@ -970,11 +970,12 @@ class DataRetrieval:
                                 f"for ({self.controller.host}.{self.controller.slave}), skipping."
                             )
                         if not self._can_poll() or self.controller.last_read_unanswered is True:
-                            # A failed read closes the link; on serial an unanswered read leaves
-                            # the port open for the other inverters on it, so connected() alone
-                            # wouldn't stop the batch. Reading the remaining groups would each
-                            # fail again (issue #478); leave reconnection to check_connection,
-                            # started now when the link is down (issue #556).
+                            # A failed read closes a single-inverter TCP link; on serial and shared
+                            # TCP / RTU-over-TCP links an unanswered read leaves the link open for
+                            # the other inverters on it, so connected() alone wouldn't stop the
+                            # batch. Reading the remaining groups would each fail again (issue #478);
+                            # leave reconnection to check_connection, started now when the link is
+                            # down (issue #556).
                             if self._not_ready_until is not None:
                                 self._reset_not_ready_pause()
                             _LOGGER.debug(

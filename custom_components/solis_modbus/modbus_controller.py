@@ -193,8 +193,9 @@ class ModbusController:
         # Whether this inverter has answered a read since startup (unlike
         # _last_modbus_success, which starts at "now").
         self.has_answered = False
-        # Whether the last register read got no answer while the serial port stayed open: the
-        # poll batch stops on it, as it does on TCP when the failed read closes the link.
+        # Whether the last register read got no answer while the link stayed open (serial,
+        # or shared Modbus TCP / RTU-over-TCP): the poll batch stops on it, as it does on
+        # single-inverter TCP when the failed read closes the link.
         self.last_read_unanswered = False
 
     async def process_write_queue(self):
@@ -397,10 +398,18 @@ class ModbusController:
     async def _async_read_input_register_raw_detailed(self, register: int, count: int, *, quiet: bool = False) -> tuple[list[int] | None, int | None]:
         """Read input registers under poll_lock. Returns (registers, None) or (None, exception_code|None)."""
         async with self.poll_lock:
+            self.last_read_unanswered = False
+            if not self._link_ready():
+                self._log_skipped_read("input", register, count)
+                return None, None
             await self.inter_frame_wait()
+            # Checked again after the inter-frame wait: the link can drop, or this entry unload, while it sleeps,
+            # and pymodbus would then open a socket of its own behind check_connection's back.
+            if not self._link_ready():
+                self._log_skipped_read("input", register, count)
+                return None, None
 
             try:
-                self.last_read_unanswered = False
                 result = await self.client.read_input_registers(address=register, count=count, device_id=self.device_id)
 
                 _LOGGER.debug("(%s.%s) Read Input Registers: register = %s, count = %s", self.host, self.device_id, register, count)
@@ -468,10 +477,18 @@ class ModbusController:
     async def _async_read_holding_register_raw_detailed(self, register: int, count: int, *, quiet: bool = False) -> tuple[list[int] | None, int | None]:
         """Read holding registers under poll_lock. Returns (registers, None) or (None, exception_code|None)."""
         async with self.poll_lock:
+            self.last_read_unanswered = False
+            if not self._link_ready():
+                self._log_skipped_read("holding", register, count)
+                return None, None
             await self.inter_frame_wait()
+            # Checked again after the inter-frame wait: the link can drop, or this entry unload, while it sleeps,
+            # and pymodbus would then open a socket of its own behind check_connection's back.
+            if not self._link_ready():
+                self._log_skipped_read("holding", register, count)
+                return None, None
 
             try:
-                self.last_read_unanswered = False
                 result = await self.client.read_holding_registers(address=register, count=count, device_id=self.device_id)
 
                 _LOGGER.debug("(%s.%s) Read Holding Registers: register = %s, count = %s", self.host, self.device_id, register, count)
@@ -607,6 +624,10 @@ class ModbusController:
                 return await _try_connect()
         return await _try_connect()
 
+    def _link_ready(self) -> bool:
+        """Whether a read may go out now: this controller is still open and the link is up."""
+        return not self._closed and self.connected()
+
     def connected(self):
         """Checks if the Modbus client is currently connected.
 
@@ -618,17 +639,24 @@ class ModbusController:
     def _safe_close(self) -> None:
         """Close the client, ignoring errors — clears stale state/responses.
 
-        Unconditional, as in ModbusClientManager.release_client: close() also cancels a pending pymodbus
-        reconnect, which connected=False hides. Left running, that reconnect opens a link of its own next to
-        the one check_connection opens, which a datalogger serving one connection at a time cannot take.
+        Unconditional, as in ModbusClientManager.release_client. Every client is created with
+        reconnect_delay=0, so pymodbus starts no reconnect of its own; close() would also cancel one if it
+        did, and a datalogger serving one connection at a time cannot take a second link next to the one
+        check_connection opens.
+
+        Once this controller has released the client (close_connection), the client may still be held by
+        other inverters on the same link, so it is closed only if the manager no longer holds it.
         """
         try:
-            self.client.close()
+            if self._closed:
+                self._client_manager.close_if_released(self.connection_id, self.client)
+            else:
+                self.client.close()
         except Exception:
             pass
 
     def _close_after_failed_request(self, error: Exception) -> bool:
-        """Close the client after a failed read, write or probe, unless an RS485 request went unanswered.
+        """Close the client after a failed read, write or probe, unless a serial or shared link timed out.
 
         The close cures half-open TCP and stale Modbus TCP responses. A lost frame on serial is
         routine: pymodbus clears its receive buffer on every attempt and drops the port itself after
@@ -636,20 +664,26 @@ class ModbusController:
         other inverters on the port. Any other failure (the port erroring while sending, say) skips
         pymodbus's own bookkeeping, so the link is closed and check_connection reopens it.
 
-        RTU over TCP stays open after a lost frame only when other inverters share the gateway. RTU
-        has no transaction id, so an answer the gateway delivers late can be taken as the answer to
-        the next request with the same shape; closing the socket throws it away. With one inverter
-        on the gateway nothing else depends on the socket, so it is closed (issue #577).
+        Modbus TCP and RTU over TCP stay open after a lost frame only when other inverters share
+        the gateway (#577, #592). On a shared RS485 bus behind a gateway, one quiet or lossy slave
+        must not close the socket under sibling inverters; pymodbus checks transaction and unit IDs
+        on the TCP leg (though behind an RS485 bridge, late-frame isolation still relies on the
+        gateway dropping or tagging the reply with the right unit ID — the same trade-off accepted
+        for shared RTU over TCP), and a genuinely dead link is still closed by pymodbus after
+        repeated link-wide timeouts or by check_connection's stale-link watchdog. With one inverter
+        on the gateway nothing else depends on the socket, so it is closed immediately.
 
-        Returns True when the link was left open after an unanswered request.
+        Returns True when the link was left open after an unanswered request. A cancelled request counts
+        as unanswered: on serial or a shared link it leaves the link open for the other inverters, and
+        close_connection releases it when Home Assistant stops or the entry unloads.
 
         Raises asyncio.CancelledError when the request failed because its task was cancelled (Home Assistant
         stopping, an entry unload or a caller's timeout). pymodbus reports that as ModbusIOException("Request
         cancelled outside library."); swallowing it kept a cancelled poll running, and reconnecting, while
         Home Assistant shut down.
         """
-        shared_rtu_tcp = self.connection_type == CONN_TYPE_RTU_TCP and self._client_manager.is_shared(self.connection_id)
-        left_open = isinstance(error, ModbusIOException) and (isinstance(self.client, AsyncModbusSerialClient) or shared_rtu_tcp)
+        shared_tcp = self.connection_type in (CONN_TYPE_TCP, CONN_TYPE_RTU_TCP) and self._client_manager.is_shared(self.connection_id)
+        left_open = isinstance(error, ModbusIOException) and (isinstance(self.client, AsyncModbusSerialClient) or shared_tcp)
         if not left_open:
             self._safe_close()
         if _was_cancelled(error):
