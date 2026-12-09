@@ -33,7 +33,7 @@ class TestModbusClientManager(unittest.TestCase):
 
         client1 = self.manager.get_tcp_client("1.2.3.4", 502)
 
-        mock_client_cls.assert_called_once_with(host="1.2.3.4", port=502, timeout=5, retries=1)
+        mock_client_cls.assert_called_once_with(host="1.2.3.4", port=502, timeout=5, retries=1, reconnect_delay=0)
         self.assertEqual(client1, mock_client)
         self.assertEqual(self.manager._clients["1.2.3.4:502"]["ref_count"], 1)
 
@@ -386,11 +386,11 @@ async def test_rtu_tcp_client_decodes_an_answer_behind_a_stray_byte():
     assert ctx.framer.junk_bytes_skipped == 1
 
 
-async def test_modbus_tcp_client_keeps_the_stock_framer_and_reconnect():
+async def test_modbus_tcp_client_keeps_stock_framer_and_disables_pymodbus_reconnect():
     client = create_tcp_client("1.2.3.4", 502)
 
     assert not isinstance(client.ctx.framer, ResyncFramerRTU)
-    assert client.ctx.comm_params.reconnect_delay != 0
+    assert client.ctx.comm_params.reconnect_delay == 0
 
 
 def test_serial_connection_key_needs_a_port():

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import struct
 import time
 import unittest
@@ -10,6 +11,7 @@ import pytest
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
 
+from custom_components.solis_modbus.client_manager import ModbusClientManager
 from custom_components.solis_modbus.const import (
     CONN_TYPE_RTU_TCP,
     CONN_TYPE_SERIAL,
@@ -797,6 +799,7 @@ def _controller_failing_requests(client_spec, connection_type, error=None):
     """A connected controller whose every request raises like a pymodbus request that got no answer."""
     error = error or ModbusIOException("No response received after 3 retries, continue with next request")
     manager = MagicMock()
+    manager.is_shared.return_value = False
     manager.inter_frame_wait = AsyncMock()
     lock = MagicMock()
     lock.__aenter__ = AsyncMock(return_value=None)
@@ -862,10 +865,64 @@ async def test_serial_send_errors_close_a_pymodbus_serial_client():
 
 async def test_failed_requests_close_a_tcp_client():
     controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    controller._client_manager.is_shared.return_value = False
 
     await _fail_every_kind_of_request(controller)
 
     assert client.close.call_count == 4
+    assert controller.last_read_unanswered is False
+
+
+async def test_unanswered_requests_leave_a_shared_tcp_link_open():
+    """Issue #592: one inverter timing out on a shared Modbus TCP link must not close the socket under the others."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    controller._client_manager.is_shared.return_value = True
+
+    await _fail_every_kind_of_request(controller)
+
+    client.close.assert_not_called()
+    controller._client_manager.is_shared.assert_called_with("1.2.3.4:502")
+    await controller.async_read_input_registers_with_exception(33000, 1)
+    assert controller.last_read_unanswered is True
+
+
+async def test_send_errors_close_a_shared_tcp_link():
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=OSError("write failed"))
+    controller._client_manager.is_shared.return_value = True
+
+    await _fail_every_kind_of_request(controller)
+
+    assert client.close.call_count == 4
+    assert controller.last_read_unanswered is False
+
+
+async def test_queued_read_skips_cleanly_when_link_closes_before_lock_acquired(caplog):
+    """If another controller closes the shared client while a read waits on poll_lock, skip instead of raising Not connected."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    lock = asyncio.Lock()
+    controller.poll_lock = lock
+    controller.last_read_unanswered = True
+
+    for method_name, reader in (
+        ("read_input_registers", controller.async_read_input_registers_with_exception),
+        ("read_holding_registers", controller.async_read_holding_registers_with_exception),
+    ):
+        client.connected = True
+        getattr(client, method_name).reset_mock()
+        controller.last_read_unanswered = True
+        await lock.acquire()
+        task = asyncio.create_task(reader(33000, 1))
+        await asyncio.sleep(0)  # passes connect() outside lock, now waiting on poll_lock
+        client.connected = False
+        lock.release()
+        with caplog.at_level(logging.ERROR):
+            caplog.clear()
+            regs, exc = await task
+
+        assert (regs, exc) == (None, None)
+        assert controller.last_read_unanswered is False
+        getattr(client, method_name).assert_not_called()
+        assert caplog.records == []
 
 
 async def test_failed_requests_close_an_esphome_serial_proxy_client():
@@ -932,14 +989,20 @@ def _cancelled_request_error() -> ModbusIOException:
         pytest.param(lambda controller: controller.async_unit_answers(2), id="unit_probe"),
     ],
 )
-async def test_a_cancelled_request_is_cancelled_not_retried_on_a_new_link(request_kind):
+@pytest.mark.parametrize("connection_type", [CONN_TYPE_TCP, CONN_TYPE_RTU_TCP])
+@pytest.mark.parametrize("shared", [False, True])
+async def test_a_cancelled_request_is_cancelled_not_retried_on_a_new_link(request_kind, connection_type, shared):
     """A cancelled poll must stop: before, the ModbusIOException was swallowed and the next group reconnected."""
-    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP, error=_cancelled_request_error())
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, connection_type, error=_cancelled_request_error())
+    controller._client_manager.is_shared.return_value = shared
 
     with pytest.raises(asyncio.CancelledError):
         await request_kind(controller)
 
-    client.close.assert_called_once()
+    if shared:
+        client.close.assert_not_called()
+    else:
+        client.close.assert_called_once()
 
 
 async def test_a_cancelled_request_on_serial_is_cancelled_and_leaves_the_port_open():
@@ -952,14 +1015,66 @@ async def test_a_cancelled_request_on_serial_is_cancelled_and_leaves_the_port_op
 
 
 async def test_failed_request_closes_a_tcp_client_pymodbus_already_disconnected():
-    """close() also cancels pymodbus's own reconnect, which would race check_connection for the one link."""
+    """The close must not depend on client.connected: pymodbus may already have dropped the link itself."""
     controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
-    client.connected = False
-    controller.connect = AsyncMock(return_value=True)
+
+    async def disconnect_during_read(**kwargs):
+        client.connected = False
+        raise ModbusIOException("No response received, connection closed")
+
+    client.read_input_registers.side_effect = disconnect_during_read
 
     await controller.async_read_input_register(33000, 1)
 
+    client.read_input_registers.assert_awaited_once()
     client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("reader", ["async_read_input_register", "async_read_holding_register"])
+async def test_read_skips_when_the_link_drops_during_the_inter_frame_wait(reader):
+    """pymodbus would otherwise open a socket of its own for the read, behind check_connection's back."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+
+    async def link_drops_while_waiting(*args, **kwargs):
+        client.connected = False
+
+    controller._client_manager.inter_frame_wait.side_effect = link_drops_while_waiting
+
+    assert await getattr(controller, reader)(33000, 1) is None
+
+    client.read_input_registers.assert_not_called()
+    client.read_holding_registers.assert_not_called()
+
+
+async def test_read_skips_when_the_entry_unloads_during_the_inter_frame_wait():
+    """A shared client stays connected for the other inverters after one entry releases it."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+
+    async def unload_while_waiting(*args, **kwargs):
+        controller._closed = True
+
+    controller._client_manager.inter_frame_wait.side_effect = unload_while_waiting
+
+    assert await controller.async_read_input_register(33000, 1) is None
+
+    client.read_input_registers.assert_not_called()
+
+
+@pytest.mark.parametrize("still_held", [True, False])
+async def test_a_released_controller_closes_the_client_only_if_no_one_else_holds_it(still_held):
+    """An unloaded inverter's late failure must not close the link its sibling still polls on."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    manager = ModbusClientManager()
+    manager._clients = {controller.connection_id: {"client": client, "ref_count": 1}} if still_held else {}
+    controller._client_manager = manager
+    controller._closed = True
+
+    controller._close_after_failed_request(ModbusIOException("No response received after 3 retries"))
+
+    if still_held:
+        client.close.assert_not_called()
+    else:
+        client.close.assert_called_once()
 
 
 def test_close_connection_releases_the_client_once():
