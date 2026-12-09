@@ -11,6 +11,7 @@ import pytest
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.exceptions import ModbusIOException
 
+from custom_components.solis_modbus.client_manager import ModbusClientManager
 from custom_components.solis_modbus.const import (
     CONN_TYPE_RTU_TCP,
     CONN_TYPE_SERIAL,
@@ -1027,6 +1028,53 @@ async def test_failed_request_closes_a_tcp_client_pymodbus_already_disconnected(
 
     client.read_input_registers.assert_awaited_once()
     client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("reader", ["async_read_input_register", "async_read_holding_register"])
+async def test_read_skips_when_the_link_drops_during_the_inter_frame_wait(reader):
+    """pymodbus would otherwise open a socket of its own for the read, behind check_connection's back."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+
+    async def link_drops_while_waiting(*args, **kwargs):
+        client.connected = False
+
+    controller._client_manager.inter_frame_wait.side_effect = link_drops_while_waiting
+
+    assert await getattr(controller, reader)(33000, 1) is None
+
+    client.read_input_registers.assert_not_called()
+    client.read_holding_registers.assert_not_called()
+
+
+async def test_read_skips_when_the_entry_unloads_during_the_inter_frame_wait():
+    """A shared client stays connected for the other inverters after one entry releases it."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+
+    async def unload_while_waiting(*args, **kwargs):
+        controller._closed = True
+
+    controller._client_manager.inter_frame_wait.side_effect = unload_while_waiting
+
+    assert await controller.async_read_input_register(33000, 1) is None
+
+    client.read_input_registers.assert_not_called()
+
+
+@pytest.mark.parametrize("still_held", [True, False])
+async def test_a_released_controller_closes_the_client_only_if_no_one_else_holds_it(still_held):
+    """An unloaded inverter's late failure must not close the link its sibling still polls on."""
+    controller, client = _controller_failing_requests(AsyncModbusTcpClient, CONN_TYPE_TCP)
+    manager = ModbusClientManager()
+    manager._clients = {controller.connection_id: {"client": client, "ref_count": 1}} if still_held else {}
+    controller._client_manager = manager
+    controller._closed = True
+
+    controller._close_after_failed_request(ModbusIOException("No response received after 3 retries"))
+
+    if still_held:
+        client.close.assert_not_called()
+    else:
+        client.close.assert_called_once()
 
 
 def test_close_connection_releases_the_client_once():

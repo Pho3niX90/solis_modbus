@@ -399,10 +399,15 @@ class ModbusController:
         """Read input registers under poll_lock. Returns (registers, None) or (None, exception_code|None)."""
         async with self.poll_lock:
             self.last_read_unanswered = False
-            if not self.connected():
+            if not self._link_ready():
                 self._log_skipped_read("input", register, count)
                 return None, None
             await self.inter_frame_wait()
+            # Checked again after the inter-frame wait: the link can drop, or this entry unload, while it sleeps,
+            # and pymodbus would then open a socket of its own behind check_connection's back.
+            if not self._link_ready():
+                self._log_skipped_read("input", register, count)
+                return None, None
 
             try:
                 result = await self.client.read_input_registers(address=register, count=count, device_id=self.device_id)
@@ -473,10 +478,15 @@ class ModbusController:
         """Read holding registers under poll_lock. Returns (registers, None) or (None, exception_code|None)."""
         async with self.poll_lock:
             self.last_read_unanswered = False
-            if not self.connected():
+            if not self._link_ready():
                 self._log_skipped_read("holding", register, count)
                 return None, None
             await self.inter_frame_wait()
+            # Checked again after the inter-frame wait: the link can drop, or this entry unload, while it sleeps,
+            # and pymodbus would then open a socket of its own behind check_connection's back.
+            if not self._link_ready():
+                self._log_skipped_read("holding", register, count)
+                return None, None
 
             try:
                 result = await self.client.read_holding_registers(address=register, count=count, device_id=self.device_id)
@@ -614,6 +624,10 @@ class ModbusController:
                 return await _try_connect()
         return await _try_connect()
 
+    def _link_ready(self) -> bool:
+        """Whether a read may go out now: this controller is still open and the link is up."""
+        return not self._closed and self.connected()
+
     def connected(self):
         """Checks if the Modbus client is currently connected.
 
@@ -625,12 +639,19 @@ class ModbusController:
     def _safe_close(self) -> None:
         """Close the client, ignoring errors — clears stale state/responses.
 
-        Unconditional, as in ModbusClientManager.release_client: close() also cancels a pending pymodbus
-        reconnect, which connected=False hides. Left running, that reconnect opens a link of its own next to
-        the one check_connection opens, which a datalogger serving one connection at a time cannot take.
+        Unconditional, as in ModbusClientManager.release_client. Every client is created with
+        reconnect_delay=0, so pymodbus starts no reconnect of its own; close() would also cancel one if it
+        did, and a datalogger serving one connection at a time cannot take a second link next to the one
+        check_connection opens.
+
+        Once this controller has released the client (close_connection), the client may still be held by
+        other inverters on the same link, so it is closed only if the manager no longer holds it.
         """
         try:
-            self.client.close()
+            if self._closed:
+                self._client_manager.close_if_released(self.connection_id, self.client)
+            else:
+                self.client.close()
         except Exception:
             pass
 
@@ -652,7 +673,9 @@ class ModbusController:
         repeated link-wide timeouts or by check_connection's stale-link watchdog. With one inverter
         on the gateway nothing else depends on the socket, so it is closed immediately.
 
-        Returns True when the link was left open after an unanswered request.
+        Returns True when the link was left open after an unanswered request. A cancelled request counts
+        as unanswered: on serial or a shared link it leaves the link open for the other inverters, and
+        close_connection releases it when Home Assistant stops or the entry unloads.
 
         Raises asyncio.CancelledError when the request failed because its task was cancelled (Home Assistant
         stopping, an entry unload or a caller's timeout). pymodbus reports that as ModbusIOException("Request
