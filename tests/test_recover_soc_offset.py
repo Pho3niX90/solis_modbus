@@ -23,6 +23,11 @@ def test_read_alone_so_a_rejecting_inverter_loses_nothing_else():
     assert group.registrar_count == 1
 
 
+def test_polled_last_so_an_unanswered_read_skips_no_other_group():
+    """A timeout ends the poll batch (#478), so this unconfirmed register must come after everything else."""
+    assert hybrid_sensors[-1]["register_start"] == 43811
+
+
 def test_bounds_and_disabled_by_default():
     _, entity, _ = _number()
     assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (1, 20, 1)
