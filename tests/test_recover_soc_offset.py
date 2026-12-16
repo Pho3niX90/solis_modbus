@@ -1,0 +1,35 @@
+"""Recover SOC (issue #596): 43811 holds an offset (1-20%) above Overdischarge SOC (43011)."""
+
+from unittest.mock import AsyncMock, MagicMock
+
+from custom_components.solis_modbus.sensor_data.hybrid_sensors import hybrid_sensors
+from custom_components.solis_modbus.sensors.solis_base_sensor import SolisSensorGroup
+from custom_components.solis_modbus.sensors.solis_number_sensor import SolisNumberEntity
+
+
+def _number():
+    definition = next(g for g in hybrid_sensors if g["register_start"] == 43811)
+    controller = MagicMock()
+    controller.async_write_holding_register = AsyncMock()
+    group = SolisSensorGroup(hass=MagicMock(), definition=definition, controller=controller)
+    entity = SolisNumberEntity(MagicMock(), group.sensors[0])
+    entity.schedule_update_ha_state = MagicMock()
+    return group, entity, controller
+
+
+def test_read_alone_so_a_rejecting_inverter_loses_nothing_else():
+    group, _, _ = _number()
+    assert group.start_register == 43811
+    assert group.registrar_count == 1
+
+
+def test_bounds_and_disabled_by_default():
+    _, entity, _ = _number()
+    assert (entity.native_min_value, entity.native_max_value, entity.native_step) == (1, 20, 1)
+    assert entity.entity_registry_enabled_default is False
+
+
+def test_writes_the_offset_unscaled():
+    _, entity, controller = _number()
+    entity.set_native_value(5)
+    controller.async_write_holding_register.assert_called_once_with(43811, 5)

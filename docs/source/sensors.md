@@ -98,6 +98,7 @@ Editable number entities (hybrid).
 | Solis Grid Time of Use Discharge cut off SOC (Slot 6)     |                | %                    | MEASUREMENT | 43785     |
 | Solis Grid Time of Use Discharge battery current (Slot 6) | CURRENT        | AMPERE               | MEASUREMENT | 43786     |
 | Solis Grid Time of Use Discharge cut off voltage (Slot 6) | VOLTAGE        | VOLT                 | MEASUREMENT | 43787     |
+| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT | 43811     |
 
 # Switch Control Sensors
 
@@ -662,6 +663,7 @@ Editable number entities (hybrid).
 | Solis Grid Time of Use Discharge Start Minute (Slot 6)    |                | MINUTES              | MEASUREMENT      | 43789                                           |
 | Solis Grid Time of Use Discharge End Hour (Slot 6)        |                | HOURS                | MEASUREMENT      | 43790                                           |
 | Solis Grid Time of Use Discharge End Minute (Slot 6)      |                | MINUTES              | MEASUREMENT      | 43791                                           |
+| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT      | 43811                                           |
 | Solis Generator charging switch                           |                |                      | MEASUREMENT      | 43815                                           |
 | Solis Dispatch Active                                     |                |                      | MEASUREMENT      | 44100                                           |
 | Solis Dispatch Failsafe Interval                          |                | MINUTES              | MEASUREMENT      | 44101                                           |

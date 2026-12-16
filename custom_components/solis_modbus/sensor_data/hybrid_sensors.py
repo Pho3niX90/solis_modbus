@@ -4321,6 +4321,31 @@ hybrid_sensors = [
         ],
     },
     {
+        "register_start": 43811,
+        "poll_speed": PollSpeed.SLOW,
+        "entities": [
+            {
+                # Stored as an offset above Overdischarge SOC (43011); SolisCloud shows the sum as
+                # "Recover SOC". Found by a user (#596), not in any protocol document we have, so it
+                # gets its own group (an inverter rejecting it loses nothing else) and the control
+                # is disabled in the registry by default.
+                "name": "Recover SOC Offset",
+                "category": Category.BATTERY_SETTING,
+                "unique": "solis_modbus_inverter_recover_soc_offset",
+                "register": ["43811"],
+                "multiplier": 1,
+                "unit_of_measurement": PERCENTAGE,
+                "state_class": SensorStateClass.MEASUREMENT,
+                "editable": True,
+                "registry_enabled": False,
+                "min": 1,
+                # Measured on the reporter's inverter: values outside 1-20 are ignored (#596).
+                "max": 20,
+                "step": 1,
+            }
+        ],
+    },
+    {
         "register_start": 43815,
         "poll_speed": PollSpeed.SLOW,
         "entities": [
