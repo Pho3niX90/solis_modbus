@@ -385,7 +385,17 @@ async def test_entities_survive_rename_after_protocol_version_is_read(hass: Home
         await hass.async_block_till_done()
         assert controller.device_info["sw_version"] == "Protocol 1"
 
+        # Pushed to the registry straight away, not only when an entity is added again.
+        def device_versions():
+            return [d.sw_version for d in dr.async_entries_for_config_entry(dr.async_get(hass), config_entry.entry_id)]
+
+        assert device_versions() == ["Protocol 1"]
         registry = er.async_get(hass)
+        model_entity = next(
+            e.entity_id for e in er.async_entries_for_config_entry(registry, config_entry.entry_id) if e.unique_id.endswith("inverter_model_definition")
+        )
+        assert hass.states.get(model_entity).state.endswith("(Protocol 1)")
+
         for platform in ("sensor", "number", "switch", "select", "time"):
             old_id = next(
                 e.entity_id for e in er.async_entries_for_config_entry(registry, config_entry.entry_id) if e.domain == platform and hass.states.get(e.entity_id)
@@ -396,8 +406,7 @@ async def test_entities_survive_rename_after_protocol_version_is_read(hass: Home
             assert hass.states.get(new_id) is not None
             assert hass.states.get(old_id) is None
 
-        device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "SN123456")})
-        assert device.sw_version == "Protocol 1"
+        assert device_versions() == ["Protocol 1"]
 
         assert await hass.config_entries.async_unload(config_entry.entry_id)
         await hass.async_block_till_done()
@@ -424,7 +433,8 @@ async def test_register_cache_exists_before_platforms_load(hass: HomeAssistant):
     ):
         assert await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
+        assert cache_at_forward == [{}]
 
-    assert cache_at_forward == [{}]
-    await config_entry.runtime_data.data_retrieval.async_stop()
-    config_entry.runtime_data.controller.close_connection()
+        # The platforms were never set up, so there are none to unload.
+        with patch.object(hass.config_entries, "async_forward_entry_unload", return_value=True):
+            assert await hass.config_entries.async_unload(config_entry.entry_id)

@@ -309,13 +309,12 @@ class SolisDerivedSensor(RestoreSensor, SensorEntity):
         """
         import homeassistant.helpers.device_registry as dr
 
-        from custom_components.solis_modbus.const import DOMAIN
-
-        serial = self.base_sensor.controller.device_serial_number
-        if not serial:
+        # This entity's own device: looking it up by identifier needs
+        # async_get_devices, which older Home Assistant versions don't have.
+        if self.device_entry is None:
             return
         dev_reg = dr.async_get(self.hass)
-        device = next(iter(dev_reg.async_get_devices(identifiers={(DOMAIN, serial)})), None)
+        device = dev_reg.async_get(self.device_entry.id)
         if device and device.sw_version != sw_version:
             dev_reg.async_update_device(device.id, sw_version=sw_version)
 
