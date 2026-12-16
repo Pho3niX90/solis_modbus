@@ -49,6 +49,11 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
         # window. Fail-safe by design: if HA dies, the inverter reverts on its own.
         self._keep_alive = entity_definition.get("keep_alive", False)
         self._keep_alive_unsub = None
+        # When the next refresh is due (monotonic), None when no keep-alive is running.
+        # Survives removal: Home Assistant removes and re-adds this same instance when
+        # its entity ID changes, and the refresh has to carry on from where it was.
+        self._keep_alive_due: float | None = None
+        self._keep_alive_paused = False
         self._tou_v1 = entity_definition.get("tou_v1", False)
         # Split read/write switches (string 3089 feedback / 3069 control): some models
         # never fill the feedback register (#538), so fall back to reading the control
@@ -75,6 +80,10 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
                 self.handle_modbus_update,
             )
         )
+
+        self._keep_alive_paused = False
+        if self._keep_alive_due is not None:
+            self._arm_keep_alive()
 
     @callback
     def handle_modbus_update(self, data):
@@ -189,17 +198,32 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
         return max(30.0, float(timeout_min) * 60 - 60)
 
     def _schedule_keep_alive(self) -> None:
-        self._cancel_keep_alive()
-        self._keep_alive_unsub = async_call_later(self._hass, self._keep_alive_interval(), self._keep_alive_refresh)
+        interval = self._keep_alive_interval()
+        self._keep_alive_due = time.monotonic() + interval
+        self._arm_keep_alive(interval)
 
-    def _cancel_keep_alive(self) -> None:
+    def _arm_keep_alive(self, delay: float | None = None) -> None:
+        """Start the refresh timer, by default for what is left until the refresh is due."""
+        self._disarm_keep_alive()
+        if self._keep_alive_paused:
+            return  # removed while a refresh was running; async_added_to_hass arms it again
+        if delay is None:
+            delay = max(0.0, self._keep_alive_due - time.monotonic())
+        self._keep_alive_unsub = async_call_later(self._hass, delay, self._keep_alive_refresh)
+
+    def _disarm_keep_alive(self) -> None:
         if self._keep_alive_unsub is not None:
             self._keep_alive_unsub()
             self._keep_alive_unsub = None
 
+    def _cancel_keep_alive(self) -> None:
+        self._disarm_keep_alive()
+        self._keep_alive_due = None
+
     async def _keep_alive_refresh(self, _now) -> None:
         self._keep_alive_unsub = None
         if not self._attr_is_on:
+            self._keep_alive_due = None
             return
         # Force the write: the device may have reverted while the cache still
         # holds our last-written value (no poll in between).
@@ -207,7 +231,8 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
         self._schedule_keep_alive()
 
     async def async_will_remove_from_hass(self) -> None:
-        self._cancel_keep_alive()
+        self._keep_alive_paused = True
+        self._disarm_keep_alive()
         await super().async_will_remove_from_hass()
 
     async def set_register_bit(self, value: bool, force: bool = False):
