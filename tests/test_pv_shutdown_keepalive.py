@@ -2,10 +2,12 @@
 RC timeout (43282), so the switch re-writes the bit inside that window while ON.
 """
 
+import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -140,25 +142,98 @@ async def _rename(hass, entity_id, new_entity_id):
 
 
 @pytest.mark.asyncio
-async def test_rename_keeps_the_refresh_deadline(hass, loaded_entry):
+@pytest.mark.parametrize(("elapsed", "remaining"), [(200, 40), (250, 0)])
+async def test_rename_keeps_the_refresh_deadline(hass, loaded_entry, elapsed, remaining):
     """Renaming removes and re-adds the entity; the refresh must still come inside the RC timeout."""
     entry, switch = await _set_up_pv_shutdown(hass)
+    with (
+        patch("custom_components.solis_modbus.sensors.solis_binary_sensor.time.monotonic", return_value=1000.0) as clock,
+        patch("custom_components.solis_modbus.sensors.solis_binary_sensor.async_call_later") as call_later,
+    ):
+        await switch.async_turn_on()
+        assert call_later.call_args.args[1] == 240.0
+        loaded_entry.reset_mock()
+
+        clock.return_value += elapsed
+        await _rename(hass, switch.entity_id, "switch.renamed")
+        call_later.return_value.assert_called_once()  # the old timer is gone
+        assert call_later.call_count == 2
+        _, delay, refresh = call_later.call_args.args
+        assert delay == remaining
+
+        clock.return_value += remaining
+        await refresh(None)
+        loaded_entry.assert_awaited_once_with(44280, 16)
+        assert call_later.call_count == 3
+        assert call_later.call_args.args[1] == 240.0
+
+        await switch.async_turn_off()
+    assert switch._keep_alive_unsub is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_renamed_switch_is_refreshed_by_the_real_timer(hass, loaded_entry):
+    entry, switch = await _set_up_pv_shutdown(hass)
     await switch.async_turn_on()
-    due = switch._keep_alive_due
-    loaded_entry.reset_mock()
-
     await _rename(hass, switch.entity_id, "switch.renamed")
-    assert switch._keep_alive_unsub is not None
-    assert switch._keep_alive_due == due
-
+    loaded_entry.reset_mock()
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=241))
     await hass.async_block_till_done()
     loaded_entry.assert_awaited_once_with(44280, 16)
-    assert switch._keep_alive_due > due
-
-    await switch.async_turn_off()
-    assert switch._keep_alive_unsub is None
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_rename_during_a_refresh_keeps_one_timer(hass, loaded_entry):
+    entry, switch = await _set_up_pv_shutdown(hass)
+    await switch.async_turn_on()
+
+    async def rename_during_write(*_args):
+        er.async_get(hass).async_update_entity(switch.entity_id, new_entity_id="switch.renamed")
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert hass.states.get("switch.renamed") is not None
+        assert switch._keep_alive_unsub is None  # the running refresh arms the next one
+
+    loaded_entry.reset_mock()
+    loaded_entry.side_effect = rename_during_write
+    switch._disarm_keep_alive()
+    await switch._keep_alive_refresh(None)
+    loaded_entry.assert_awaited_once()
+    assert switch._keep_alive_unsub is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_turn_off_during_a_refresh_ends_the_keep_alive(hass, loaded_entry):
+    entry, switch = await _set_up_pv_shutdown(hass)
+    await switch.async_turn_on()
+
+    async def turn_off_during_write(_register, value):
+        if value:
+            await switch.async_turn_off()
+
+    loaded_entry.side_effect = turn_off_during_write
+    switch._disarm_keep_alive()
+    await switch._keep_alive_refresh(None)
+    assert switch._keep_alive_unsub is None
+    assert switch._keep_alive_due is None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_on_does_not_start_the_keep_alive():
+    """Nothing was written, so a shutdown seen later isn't ours to keep alive."""
+    entity, controller, _ = make_entity()
+    controller.async_read_holding_register = AsyncMock(return_value=None)
+    with (
+        patch("custom_components.solis_modbus.sensors.solis_binary_sensor.cache_get", return_value=None),
+        patch("custom_components.solis_modbus.sensors.solis_binary_sensor.async_call_later") as mock_later,
+    ):
+        await entity.async_turn_on()
+    controller.async_write_holding_register.assert_not_awaited()
+    mock_later.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -187,4 +262,6 @@ async def test_unload_stops_the_refresh_even_while_it_runs(hass, loaded_entry):
     loaded_entry.side_effect = unload_during_write
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=241))
     await hass.async_block_till_done()
+    assert loaded_entry.await_count == 2  # turn on, then the refresh
+    assert entry.state is ConfigEntryState.NOT_LOADED
     assert switch._keep_alive_unsub is None

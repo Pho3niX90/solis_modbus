@@ -54,6 +54,7 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
         # its entity ID changes, and the refresh has to carry on from where it was.
         self._keep_alive_due: float | None = None
         self._keep_alive_paused = False
+        self._keep_alive_run = 0  # changes when the keep-alive is started or ended
         self._tou_v1 = entity_definition.get("tou_v1", False)
         # Split read/write switches (string 3089 feedback / 3069 control): some models
         # never fill the feedback register (#538), so fall back to reading the control
@@ -181,7 +182,8 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
             self._modbus_controller.enable_connection()
         else:
             await self.set_register_bit(True)
-            if self._keep_alive:
+            # Still off when the register couldn't be read, so nothing was written.
+            if self._keep_alive and self._attr_is_on:
                 self._schedule_keep_alive()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -198,6 +200,7 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
         return max(30.0, float(timeout_min) * 60 - 60)
 
     def _schedule_keep_alive(self) -> None:
+        self._keep_alive_run += 1
         interval = self._keep_alive_interval()
         self._keep_alive_due = time.monotonic() + interval
         self._arm_keep_alive(interval)
@@ -219,16 +222,20 @@ class SolisBinaryEntity(RestoreEntity, SwitchEntity):
     def _cancel_keep_alive(self) -> None:
         self._disarm_keep_alive()
         self._keep_alive_due = None
+        self._keep_alive_run += 1
 
     async def _keep_alive_refresh(self, _now) -> None:
         self._keep_alive_unsub = None
+        # No longer due: an entity re-added while this runs must not start a second refresh.
+        self._keep_alive_due = None
         if not self._attr_is_on:
-            self._keep_alive_due = None
             return
+        run = self._keep_alive_run
         # Force the write: the device may have reverted while the cache still
         # holds our last-written value (no poll in between).
         await self.set_register_bit(True, force=True)
-        self._schedule_keep_alive()
+        if run == self._keep_alive_run:  # not turned off meanwhile
+            self._schedule_keep_alive()
 
     async def async_will_remove_from_hass(self) -> None:
         self._keep_alive_paused = True
