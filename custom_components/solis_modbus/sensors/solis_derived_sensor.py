@@ -256,10 +256,13 @@ class SolisDerivedSensor(RestoreSensor, SensorEntity):
             # set after
             if 35000 in self._register:
                 protocol_version, model_description = decode_inverter_model(new_value)
-                self.base_sensor.controller._sw_version = protocol_version
+                # Must be a string: Home Assistant 2026.12+ rejects any other type, and
+                # entities read device_info again when their entity ID changes (#600, #601).
+                sw_version = f"Protocol {protocol_version}"
+                self.base_sensor.controller._sw_version = sw_version
                 ## self.base_sensor.controller._model = model_description
-                new_value = model_description + f"(Protocol {protocol_version})"
-                self._update_device_sw_version(protocol_version)
+                new_value = model_description + f"({sw_version})"
+                self._update_device_sw_version(sw_version)
 
             if isinstance(new_value, (numbers.Number, decimal.Decimal, fractions.Fraction)) or isinstance(new_value, str):
                 self._attr_available = True
@@ -297,7 +300,7 @@ class SolisDerivedSensor(RestoreSensor, SensorEntity):
         self._state = new_value
         self.schedule_update_ha_state()
 
-    def _update_device_sw_version(self, protocol_version) -> None:
+    def _update_device_sw_version(self, sw_version: str) -> None:
         """Push the decoded protocol version into the device registry.
 
         device_info is only read when entities register, at which point the
@@ -313,7 +316,6 @@ class SolisDerivedSensor(RestoreSensor, SensorEntity):
             return
         dev_reg = dr.async_get(self.hass)
         device = next(iter(dev_reg.async_get_devices(identifiers={(DOMAIN, serial)})), None)
-        sw_version = f"Protocol {protocol_version}"
         if device and device.sw_version != sw_version:
             dev_reg.async_update_device(device.id, sw_version=sw_version)
 

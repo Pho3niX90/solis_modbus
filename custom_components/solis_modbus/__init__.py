@@ -40,6 +40,7 @@ from .const import (
     POLL_PROFILE_ESSENTIAL,
     POLL_PROFILE_EXTREME,
     POLL_PROFILE_FULL,
+    VALUES,
 )
 from .data.enums import InverterFeature
 from .data.solis_config import SOLIS_INVERTERS, InverterConfig, InverterType, inverter_options_from_config
@@ -633,8 +634,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     _LOGGER.debug(config)
 
     # Shared cross-entry storage (register cache); per-entry state lives on
-    # entry.runtime_data (see runtime.SolisRuntimeData).
-    hass.data.setdefault(DOMAIN, {})
+    # entry.runtime_data (see runtime.SolisRuntimeData). Created before the platforms
+    # are set up: they load concurrently and any of them may read the cache first.
+    # Never wiped on setup/reload: keys are namespaced per link+slave, so other
+    # controllers' cached values must survive.
+    hass.data.setdefault(DOMAIN, {}).setdefault(VALUES, {})
 
     # Stagger additional config entries on the same Modbus link so two inverters do not hammer the logger at once.
     existing_same_link = sum(1 for c in iter_controllers(hass) if getattr(c, "connection_id", None) == connection_id)

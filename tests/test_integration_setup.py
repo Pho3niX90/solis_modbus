@@ -4,11 +4,14 @@ from unittest.mock import patch
 import pytest
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.solis_modbus.client_manager import ModbusClientManager
-from custom_components.solis_modbus.const import DOMAIN
+from custom_components.solis_modbus.const import DOMAIN, VALUES
 from custom_components.solis_modbus.data.enums import InverterFeature
+from custom_components.solis_modbus.helpers import cache_save, notify_register_update
 
 
 @pytest.fixture(autouse=True)
@@ -355,3 +358,73 @@ async def test_home_assistant_stopping_stops_polling_and_closes_the_link(hass: H
             assert await hass.config_entries.async_unload(config_entry.entry_id)
             await hass.async_block_till_done()
             release_client.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_entities_survive_rename_after_protocol_version_is_read(hass: HomeAssistant):
+    """Renamed entities are added again with a string sw_version (issues #600, #601).
+
+    Home Assistant removes and re-adds an entity when its entity ID changes, and
+    2026.12+ refuses to add it when device_info holds a non-string sw_version.
+    """
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="SN123456",
+        data={"host": "1.2.3.4", "port": 502, "slave": 1, "inverter_serial": "SN123456", "model": "S6-EH3P", "has_v2": True},
+        version=4,
+    )
+    config_entry.add_to_hass(hass)
+
+    with patch("custom_components.solis_modbus.data_retrieval.DataRetrieval.poll_controller"):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        controller = config_entry.runtime_data.controller
+
+        cache_save(hass, controller, 35000, 0x0150)
+        notify_register_update(hass, controller, 35000, 0x0150)
+        await hass.async_block_till_done()
+        assert controller.device_info["sw_version"] == "Protocol 1"
+
+        registry = er.async_get(hass)
+        for platform in ("sensor", "number", "switch", "select", "time"):
+            old_id = next(
+                e.entity_id for e in er.async_entries_for_config_entry(registry, config_entry.entry_id) if e.domain == platform and hass.states.get(e.entity_id)
+            )
+            new_id = f"{platform}.renamed"
+            registry.async_update_entity(old_id, new_entity_id=new_id)
+            await hass.async_block_till_done()
+            assert hass.states.get(new_id) is not None
+            assert hass.states.get(old_id) is None
+
+        device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, "SN123456")})
+        assert device.sw_version == "Protocol 1"
+
+        assert await hass.config_entries.async_unload(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+
+@pytest.mark.asyncio
+async def test_register_cache_exists_before_platforms_load(hass: HomeAssistant):
+    """Platforms load concurrently, so none of them may depend on another creating the cache."""
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="SN123456",
+        data={"host": "1.2.3.4", "port": 502, "slave": 1, "inverter_serial": "SN123456", "model": "S6-EH3P", "has_v2": True},
+        version=4,
+    )
+    config_entry.add_to_hass(hass)
+    cache_at_forward = []
+
+    async def forward(entry, platforms):
+        cache_at_forward.append(hass.data[DOMAIN].get(VALUES))
+
+    with (
+        patch("custom_components.solis_modbus.data_retrieval.DataRetrieval.poll_controller"),
+        patch.object(hass.config_entries, "async_forward_entry_setups", side_effect=forward),
+    ):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert cache_at_forward == [{}]
+    await config_entry.runtime_data.data_retrieval.async_stop()
+    config_entry.runtime_data.controller.close_connection()
