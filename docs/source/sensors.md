@@ -60,6 +60,7 @@ Editable number entities (hybrid).
 | Solis Maximum Allowable Percentage of Generator           |                | %                    | MEASUREMENT | 43367     |
 | Solis Generator Target Power                              | POWER          | KILO_WATT            | MEASUREMENT | 43368     |
 | Solis Generator Charging Power                            | POWER          | KILO_WATT            | MEASUREMENT | 43369     |
+| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT | 43481     |
 | Solis Peak Baseline SOC                                   |                | %                    | MEASUREMENT | 43487     |
 | Solis Peak Max Usable Grid Power                          | POWER          | WATT                 | MEASUREMENT | 43488     |
 | Solis Grid Time of Use Charge cut off SOC (Slot 1)        |                | %                    | MEASUREMENT | 43708     |
@@ -574,6 +575,7 @@ Editable number entities (hybrid).
 | Solis Maximum Allowable Percentage of Generator           |                | %                    | MEASUREMENT      | 43367                                           |
 | Solis Generator Target Power                              | POWER          | KILO_WATT            | MEASUREMENT      | 43368                                           |
 | Solis Generator Charging Power                            | POWER          | KILO_WATT            | MEASUREMENT      | 43369                                           |
+| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT      | 43481                                           |
 | Solis Hybrid Function Control                             |                |                      | MEASUREMENT      | 43483                                           |
 | Solis Peak Baseline SOC                                   |                | %                    | MEASUREMENT      | 43487                                           |
 | Solis Peak Max Usable Grid Power                          | POWER          | WATT                 | MEASUREMENT      | 43488                                           |

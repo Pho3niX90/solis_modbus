@@ -4894,6 +4894,31 @@ hybrid_sensors = [
             },
         ],
     },
+    {
+        "register_start": 43481,
+        "poll_speed": PollSpeed.SLOW,
+        "entities": [
+            {
+                # Spec: "OverDischarge Hysteresis SOC" (Ver 3.4 and ESINV-33000ID V3.1). Discharge
+                # resumes once SOC exceeds Overdischarge SOC (43011) + this; SolisCloud shows the sum
+                # as "Recover SOC" (#596). 43811 is the Battery 2 copy: it reads the same value but
+                # ignored writes on a single-battery S6-EH3P. Own group, kept last: older models may not have it,
+                # and an unanswered read ends the poll batch.
+                "name": "Recover SOC Offset",
+                "category": Category.BATTERY_SETTING,
+                "unique": "solis_modbus_inverter_recover_soc_offset",
+                "register": ["43481"],
+                "multiplier": 1,
+                "unit_of_measurement": PERCENTAGE,
+                "state_class": SensorStateClass.MEASUREMENT,
+                "editable": True,
+                # Spec: "Range: 1-20%, default 1%".
+                "min": 1,
+                "max": 20,
+                "step": 1,
+            }
+        ],
+    },
 ]
 ## Remove 33132 in next update if this works (43110)
 
