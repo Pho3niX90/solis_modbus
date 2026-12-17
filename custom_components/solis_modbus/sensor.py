@@ -5,7 +5,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 
 from custom_components.solis_modbus import ModbusController
-from custom_components.solis_modbus.const import DOMAIN, VALUES
 from custom_components.solis_modbus.helpers import get_controller_from_entry
 from custom_components.solis_modbus.sensors.solis_derived_sensor import SolisDerivedSensor
 from custom_components.solis_modbus.sensors.solis_sensor import SolisSensor
@@ -21,10 +20,6 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry, asyn
     controller: ModbusController = get_controller_from_entry(hass, config_entry)
     sensor_entities: list[SolisSensor] = []
     sensor_derived_entities: list[SensorEntity] = []
-    hass.data.setdefault(DOMAIN, {})
-    # Never wipe the shared register cache on setup/reload — keys are namespaced
-    # per link+slave, so other controllers' cached values must survive.
-    hass.data[DOMAIN].setdefault(VALUES, {})
 
     for sensor_group in controller.sensor_groups:
         for sensor in sensor_group.sensors:

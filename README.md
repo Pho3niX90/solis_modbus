@@ -310,6 +310,7 @@ Solis and equivalent Axitec and Zonneplan inverters that users have confirmed wo
 |-|-|-|-|
 | **Hybrid** | | | |
 | S6-EH3P(12-20)K-H, incl. S6-EH3P12K-H, S6-EH3P15K-H, S6-EH3P20K-H | `S6-EH3P` | | [#93](https://github.com/Pho3niX90/solis_modbus/issues/93), [#474](https://github.com/Pho3niX90/solis_modbus/issues/474) |
+| S6-EH3P(8-15)K02-NV-YD-L, incl. S6-EH3P8K02-NV-YD-L, S6-EH3P15K02-NV-YD-L | `S6-EH3P` | Low-voltage (48 V) battery model | [#234](https://github.com/Pho3niX90/solis_modbus/issues/234), [#404](https://github.com/Pho3niX90/solis_modbus/issues/404), [#516](https://github.com/Pho3niX90/solis_modbus/issues/516), [#600](https://github.com/Pho3niX90/solis_modbus/issues/600) |
 | S6-EH3P10K-H-EU | `S6-EH3P` | | [#202](https://github.com/Pho3niX90/solis_modbus/issues/202) |
 | S6-EH3P10K-H-ZP (Zonneplan) | `S6-EH3P10K-H-ZP` | Some firmware sends battery energy and AC grid port totals 10x/100x too high; the *Zonneplan battery energy correction* option fixes that. New setups on firmware DSP 0x15 / HMI 0x22 or newer get it switched off; turn it off if battery energy reads 10x too low, then correct the jump in the battery totals under Developer Tools → Statistics | [#191](https://github.com/Pho3niX90/solis_modbus/issues/191), [#563](https://github.com/Pho3niX90/solis_modbus/issues/563) |
 | S6-EH1P6K-L-PRO | `S6-EH1P` | | |
