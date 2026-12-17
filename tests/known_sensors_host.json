@@ -331,6 +331,7 @@
   "solis_modbus_1.2.3.4_solis_modbus_inverter_rc_inverter_ac_grid_active_power",
   "solis_modbus_1.2.3.4_solis_modbus_inverter_rc_timeout",
   "solis_modbus_1.2.3.4_solis_modbus_inverter_reactive_power",
+  "solis_modbus_1.2.3.4_solis_modbus_inverter_recover_soc_offset",
   "solis_modbus_1.2.3.4_solis_modbus_inverter_remote_active_power_control_command",
   "solis_modbus_1.2.3.4_solis_modbus_inverter_remote_dispatch_capability",
   "solis_modbus_1.2.3.4_solis_modbus_inverter_remote_dispatch_function_map",
