@@ -4895,26 +4895,25 @@ hybrid_sensors = [
         ],
     },
     {
-        "register_start": 43811,
+        "register_start": 43481,
         "poll_speed": PollSpeed.SLOW,
         "entities": [
             {
-                # Stored as an offset above Overdischarge SOC (43011); SolisCloud shows the sum as
-                # "Recover SOC". Found by a user (#596), not in any protocol document we have, so it
-                # gets its own group (an inverter rejecting it loses nothing else) and the control
-                # is disabled in the registry by default. Keep this group last: an unanswered
-                # read ends the poll batch, so anything after it would be skipped.
+                # Spec: "OverDischarge Hysteresis SOC" (Ver 3.4 and ESINV-33000ID V3.1). Discharge
+                # resumes once SOC exceeds Overdischarge SOC (43011) + this; SolisCloud shows the sum
+                # as "Recover SOC" (#596). 43811 is the Battery 2 copy: it reads the same value but
+                # ignored writes on a single-battery S6-EH3P. Own group, kept last: older models may not have it,
+                # and an unanswered read ends the poll batch.
                 "name": "Recover SOC Offset",
                 "category": Category.BATTERY_SETTING,
                 "unique": "solis_modbus_inverter_recover_soc_offset",
-                "register": ["43811"],
+                "register": ["43481"],
                 "multiplier": 1,
                 "unit_of_measurement": PERCENTAGE,
                 "state_class": SensorStateClass.MEASUREMENT,
                 "editable": True,
-                "registry_enabled": False,
+                # Spec: "Range: 1-20%, default 1%".
                 "min": 1,
-                # Measured on the reporter's inverter: values outside 1-20 are ignored (#596).
                 "max": 20,
                 "step": 1,
             }

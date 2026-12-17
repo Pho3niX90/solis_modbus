@@ -60,6 +60,7 @@ Editable number entities (hybrid).
 | Solis Maximum Allowable Percentage of Generator           |                | %                    | MEASUREMENT | 43367     |
 | Solis Generator Target Power                              | POWER          | KILO_WATT            | MEASUREMENT | 43368     |
 | Solis Generator Charging Power                            | POWER          | KILO_WATT            | MEASUREMENT | 43369     |
+| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT | 43481     |
 | Solis Peak Baseline SOC                                   |                | %                    | MEASUREMENT | 43487     |
 | Solis Peak Max Usable Grid Power                          | POWER          | WATT                 | MEASUREMENT | 43488     |
 | Solis Grid Time of Use Charge cut off SOC (Slot 1)        |                | %                    | MEASUREMENT | 43708     |
@@ -98,7 +99,6 @@ Editable number entities (hybrid).
 | Solis Grid Time of Use Discharge cut off SOC (Slot 6)     |                | %                    | MEASUREMENT | 43785     |
 | Solis Grid Time of Use Discharge battery current (Slot 6) | CURRENT        | AMPERE               | MEASUREMENT | 43786     |
 | Solis Grid Time of Use Discharge cut off voltage (Slot 6) | VOLTAGE        | VOLT                 | MEASUREMENT | 43787     |
-| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT | 43811     |
 
 # Switch Control Sensors
 
@@ -575,6 +575,7 @@ Editable number entities (hybrid).
 | Solis Maximum Allowable Percentage of Generator           |                | %                    | MEASUREMENT      | 43367                                           |
 | Solis Generator Target Power                              | POWER          | KILO_WATT            | MEASUREMENT      | 43368                                           |
 | Solis Generator Charging Power                            | POWER          | KILO_WATT            | MEASUREMENT      | 43369                                           |
+| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT      | 43481                                           |
 | Solis Hybrid Function Control                             |                |                      | MEASUREMENT      | 43483                                           |
 | Solis Peak Baseline SOC                                   |                | %                    | MEASUREMENT      | 43487                                           |
 | Solis Peak Max Usable Grid Power                          | POWER          | WATT                 | MEASUREMENT      | 43488                                           |
@@ -663,7 +664,6 @@ Editable number entities (hybrid).
 | Solis Grid Time of Use Discharge Start Minute (Slot 6)    |                | MINUTES              | MEASUREMENT      | 43789                                           |
 | Solis Grid Time of Use Discharge End Hour (Slot 6)        |                | HOURS                | MEASUREMENT      | 43790                                           |
 | Solis Grid Time of Use Discharge End Minute (Slot 6)      |                | MINUTES              | MEASUREMENT      | 43791                                           |
-| Solis Recover SOC Offset                                  |                | %                    | MEASUREMENT      | 43811                                           |
 | Solis Generator charging switch                           |                |                      | MEASUREMENT      | 43815                                           |
 | Solis Dispatch Active                                     |                |                      | MEASUREMENT      | 44100                                           |
 | Solis Dispatch Failsafe Interval                          |                | MINUTES              | MEASUREMENT      | 44101                                           |
