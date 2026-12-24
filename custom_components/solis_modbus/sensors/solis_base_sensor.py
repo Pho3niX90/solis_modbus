@@ -395,8 +395,7 @@ class SolisBaseSensor:
         """True when an all-zero reading means the device doesn't supply this value (#606).
 
         The inverter answers 0 for battery details the BMS never sends, which would
-        otherwise show as a real 0 V, 0 °C or 0 Ah. A register listed in
-        ``zero_valid_with`` that comes later in the same block is seen one poll late.
+        otherwise show as a real 0 V, 0 °C or 0 Ah.
         """
         if self.zero_valid_with is None or any(values):
             return False

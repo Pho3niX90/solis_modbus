@@ -123,16 +123,17 @@ class SolisSensor(RestoreSensor, SensorEntity):
             # Clear received values after update
             self._received_values.clear()
 
+            if new_value == 0 and self._is_lifetime_counter and self._attr_native_value:
+                _LOGGER.debug("Ignoring a drop to 0 of lifetime counter %s; keeping %s", self._attr_unique_id, self._attr_native_value)
+                return
+
             if self.base_sensor.is_unreported(values):
+                # After the counter check, so a gap doesn't forget the count and let a stray 0 in.
                 # The register was read fine, so the entity is available with an unknown value.
                 self._attr_native_value = None
                 self._attr_available = True
                 self._last_update = datetime.now(UTC).astimezone()
                 self.schedule_update_ha_state()
-                return
-
-            if new_value == 0 and self._is_lifetime_counter and self._attr_native_value:
-                _LOGGER.debug("Ignoring a drop to 0 of lifetime counter %s; keeping %s", self._attr_unique_id, self._attr_native_value)
                 return
 
             # Update state if valid value exists

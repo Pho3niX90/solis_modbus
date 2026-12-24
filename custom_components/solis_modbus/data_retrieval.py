@@ -340,11 +340,15 @@ class DataRetrieval:
 
     def _apply_register_read_to_cache(self, sensor_group: SolisSensorGroup, values: list[int], marked_for_removal: list, poll_id: int | None = None) -> None:
         start_register = sensor_group.start_register
+        corrected_values = {}
         for i, value in enumerate(values):
             reg = start_register + i
             _LOGGER.debug("block %s, register %s has value %s", start_register, reg, value)
-            corrected_value = self.spike_filtering(reg, value)
-            cache_save(self.hass, self.controller, reg, corrected_value)
+            corrected_values[reg] = self.spike_filtering(reg, value)
+            cache_save(self.hass, self.controller, reg, corrected_values[reg])
+
+        # Only once the whole block is cached: an entity may look at registers after its own (#606).
+        for reg, corrected_value in corrected_values.items():
             notify_register_update(self.hass, self.controller, reg, corrected_value, poll_id)
 
         if sensor_group.poll_speed == PollSpeed.ONCE:

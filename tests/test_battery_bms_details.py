@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.solis_modbus.const import CONTROLLER, REGISTER, SLAVE, VALUE
 from custom_components.solis_modbus.data.enums import InverterFeature
+from custom_components.solis_modbus.data_retrieval import DataRetrieval
 from custom_components.solis_modbus.helpers import derived_sensor_is_supported, registers_declared_by
 from custom_components.solis_modbus.sensor_data.hybrid_sensors import hybrid_sensors, hybrid_sensors_derived
 from custom_components.solis_modbus.sensors.solis_base_sensor import SolisBaseSensor, SolisSensorGroup
@@ -139,7 +140,8 @@ def _poll(hass, registers, starts=(34346, 34360), previous=None):
             with patch.object(entity, "schedule_update_ha_state") as update:
                 for register in entity.base_sensor.registrars:
                     entity.handle_modbus_update({REGISTER: register, VALUE: registers[register], CONTROLLER: "1.2.3.4", SLAVE: 1})
-            update.assert_called()
+            # A held cycle count is left alone rather than written again.
+            assert update.called or entity.native_value
             assert entity.available
             states[entity.name] = entity.native_value
     return states
@@ -183,6 +185,32 @@ def test_real_zeros_are_kept(hass: HomeAssistant):
 def test_flags_show_even_without_other_details(hass: HomeAssistant):
     states = _poll(hass, dict.fromkeys(range(34346, 34368), 0) | {34347: 1})
     assert states["Battery BMS State"] == "Charge Prohibited"
+
+
+def test_cycle_count_survives_a_gap_in_the_bms_data(hass: HomeAssistant):
+    """Going unknown would forget the count, and a stray 0 after it would be recorded as a reset."""
+    empty = dict.fromkeys(range(34346, 34368), 0)
+    states = _poll(hass, empty, previous={"Battery Cycles (BMS)": 218})
+    assert states["Battery Cycles (BMS)"] == 218
+    states = _poll(hass, DUMP | {34362: 0}, previous=states)
+    assert states["Battery Cycles (BMS)"] == 218
+
+
+def test_block_is_cached_before_entities_are_notified():
+    """Cycles (34362) checks 34364/34365, which come later in the same block."""
+    controller = _controller()
+    group = SolisSensorGroup(hass=MagicMock(), definition=_group(34360), controller=controller)
+    retrieval = DataRetrieval.__new__(DataRetrieval)
+    retrieval.hass, retrieval.controller, retrieval._spike_counter = MagicMock(), controller, {}
+    cache, cached_at_notify = {}, []
+    module = "custom_components.solis_modbus.data_retrieval."
+    with (
+        patch(module + "cache_get", side_effect=lambda h, c, reg: cache.get(reg)),
+        patch(module + "cache_save", side_effect=lambda h, c, reg, value: cache.update({reg: value})),
+        patch(module + "notify_register_update", side_effect=lambda h, c, reg, value, poll_id: cached_at_notify.append((reg, value, len(cache)))),
+    ):
+        retrieval._apply_register_read_to_cache(group, [0, 0, 0, 0, 16, 10], [])
+    assert cached_at_notify == [(34360, 0, 6), (34361, 0, 6), (34362, 0, 6), (34363, 0, 6), (34364, 16, 6), (34365, 10, 6)]
 
 
 def test_zero_rule_only_reads_polled_registers():
