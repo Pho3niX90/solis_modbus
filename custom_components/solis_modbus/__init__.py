@@ -807,6 +807,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 hidden=entity.get("hidden", False),
                 category=entity.get("category", None),
                 unique_id=unique_id_generator(controller, entity.get("unique", "reserve")),
+                zero_valid_with=entity.get("zero_valid_with", None),
             )
             for entity in supported_derived
         ]

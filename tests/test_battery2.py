@@ -11,7 +11,7 @@ from custom_components.solis_modbus.data.enums import DataType, InverterFeature
 from custom_components.solis_modbus.data.solis_config import SOLIS_INVERTERS, inverter_options_from_config
 from custom_components.solis_modbus.sensor_data.hybrid_sensors import hybrid_sensors
 
-BATTERY2_GROUP_STARTS = {34275, 34368, 34373}
+BATTERY2_GROUP_STARTS = {34275, 34368, 34371}
 
 
 def _battery2_groups():
@@ -189,12 +189,18 @@ def test_combined_sensors_only_with_battery2():
 
 
 def test_battery1_cell_extremes_mirror_battery2():
-    """#573: battery-1 cell extremes 34348-34351 sit 25 registers before battery 2's."""
-    group = next(g for g in hybrid_sensors if g.get("register_start") == 34348)
+    """#573, #606: the battery-1 BMS block 34346-34351 sits 25 registers before battery 2's."""
+    group = next(g for g in hybrid_sensors if g.get("register_start") == 34346)
     assert group.get("feature_requirement") == [InverterFeature.BATTERY]
-    b1 = {e["unique"].replace("solis_modbus_inverter_battery_", ""): e for e in group["entities"]}
+    b1 = {e["unique"].replace("solis_modbus_inverter_battery_", ""): e for e in group["entities"] if "unique" in e}
     b2 = {k.replace("solis_modbus_inverter_battery2_", ""): e for k, e in _battery2_entities().items()}
-    assert set(b1) == {"min_cell_voltage_bms", "max_cell_voltage_bms", "min_cell_temperature_bms", "max_cell_temperature_bms"}
+    assert set(b1) == {
+        "discharge_voltage_limitation_bms",
+        "min_cell_voltage_bms",
+        "max_cell_voltage_bms",
+        "min_cell_temperature_bms",
+        "max_cell_temperature_bms",
+    }
     for key, entity in b1.items():
         assert int(entity["register"][0]) + 25 == int(b2[key]["register"][0])
         assert entity["multiplier"] == b2[key]["multiplier"]

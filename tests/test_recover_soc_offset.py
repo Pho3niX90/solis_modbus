@@ -26,9 +26,10 @@ def test_read_alone_so_a_rejecting_inverter_loses_nothing_else():
     assert group.registrar_count == 1
 
 
-def test_polled_last_so_an_unanswered_read_skips_no_other_group():
-    """A timeout ends the poll batch (#478); older models may not answer this register, so it comes last."""
-    assert hybrid_sensors[-1]["register_start"] == 43481
+def test_polled_late_so_an_unanswered_read_skips_only_the_pack_details():
+    """A timeout ends the poll batch (#478); older models may not answer this register, so only the
+    battery pack details (34360, #606) follow it. They come last so they can't block this control."""
+    assert [g.get("register_start") for g in hybrid_sensors[-2:]] == [43481, 34360]
 
 
 def test_bounds_and_enabled_by_default():
