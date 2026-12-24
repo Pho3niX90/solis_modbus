@@ -165,6 +165,7 @@ class SolisBaseSensor:
         identification=None,
         poll_speed=PollSpeed.NORMAL,
         data_type: str | None = None,
+        zero_valid_with: list[int] | None = None,
     ):
         """
         :param name: Sensor name
@@ -208,6 +209,9 @@ class SolisBaseSensor:
         self.poll_speed = poll_speed
         self.category = category
         self.identification = identification
+        # None: 0 is an ordinary value. A list: 0 is only real while one of these
+        # registers is non-zero, else it means "not reported"; empty: never real.
+        self.zero_valid_with = zero_valid_with
 
         self.dynamic_adjustments()
 
@@ -387,6 +391,16 @@ class SolisBaseSensor:
             return EntityCategory.DIAGNOSTIC
         return None
 
+    def is_unreported(self, values: list[int]) -> bool:
+        """True when an all-zero reading means the device doesn't supply this value (#606).
+
+        The inverter answers 0 for battery details the BMS never sends, which would
+        otherwise show as a real 0 V, 0 °C or 0 Ah.
+        """
+        if self.zero_valid_with is None or any(values):
+            return False
+        return not any(cache_get(self.hass, self.controller, reg) for reg in self.zero_valid_with)
+
     @property
     def get_raw_values(self):
         return [cache_get(self.hass, self.controller, reg) for reg in self.registrars]
@@ -492,6 +506,7 @@ class SolisSensorGroup:
                     default=entity.get("default", 0),
                     multiplier=entity.get("multiplier", 1),
                     data_type=entity.get("data_type", None),
+                    zero_valid_with=entity.get("zero_valid_with", None),
                     unique_id=unique_id_generator(controller, entity.get("unique", "reserve")),
                     poll_speed=definition.get("poll_speed", PollSpeed.NORMAL),
                 ),
