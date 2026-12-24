@@ -17,7 +17,7 @@ from custom_components.solis_modbus.helpers import (
     notify_register_update,
 )
 
-from .const import CONN_TYPE_SERIAL, DOMAIN, MODBUS_ACKNOWLEDGE
+from .const import CONN_TYPE_SERIAL, DOMAIN, MODBUS_ACKNOWLEDGE, TOU_VERSION_REGISTER, TOU_VERSION_V2
 from .data.enums import PollSpeed
 from .modbus_controller import RECOVERABLE_REGISTER_READ_EXCEPTIONS, ModbusController
 from .sensors.solis_base_sensor import SolisSensorGroup, cluster_sensors_by_contiguous_registers
@@ -1066,6 +1066,22 @@ class DataRetrieval:
                 return cached_value if cached_value is not None else value
 
             _LOGGER.debug(f"Accepting persistent backup load outlier {value}W after {self._spike_counter[register]} cycles (max={plausible_max}W)")
+            self._spike_counter[register] = 0
+            return value
+
+        # 33289 TOU version: some V2 inverters now and then answer a single read with
+        # another value (#605), which would bring back the V1 TOU controls until the next poll.
+        if register == TOU_VERSION_REGISTER:
+            if value == TOU_VERSION_V2 or cached_value != TOU_VERSION_V2:
+                self._spike_counter[register] = 0
+                return value
+
+            self._spike_counter[register] += 1
+            if self._spike_counter[register] < 3:
+                _LOGGER.debug(f"Ignoring TOU version {value} on a V2 inverter; retaining {cached_value} (counter={self._spike_counter[register]})")
+                return cached_value
+
+            _LOGGER.debug(f"Accepting persistent TOU version {value} after {self._spike_counter[register]} cycles")
             self._spike_counter[register] = 0
             return value
 
