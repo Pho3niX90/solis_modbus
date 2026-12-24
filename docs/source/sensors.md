@@ -461,11 +461,20 @@ Editable number entities (hybrid).
 | Solis SmartPort A Phase Current                           | CURRENT        | AMPERE               | MEASUREMENT      | 34331                                           |
 | Solis SmartPort B Phase Current                           | CURRENT        | AMPERE               | MEASUREMENT      | 34332                                           |
 | Solis SmartPort C Phase Current                           | CURRENT        | AMPERE               | MEASUREMENT      | 34333                                           |
+| Solis Battery Discharge Voltage Limitation (BMS)          | VOLTAGE        | VOLT                 | MEASUREMENT      | 34346                                           |
+| Solis Battery BMS State                                   |                |                      |                  | 34347                                           |
 | Solis Battery Min Cell Voltage (BMS)                      | VOLTAGE        | VOLT                 | MEASUREMENT      | 34348                                           |
 | Solis Battery Max Cell Voltage (BMS)                      | VOLTAGE        | VOLT                 | MEASUREMENT      | 34349                                           |
 | Solis Battery Min Cell Temperature (BMS)                  | TEMPERATURE    | CELSIUS              | MEASUREMENT      | 34350                                           |
 | Solis Battery Max Cell Temperature (BMS)                  | TEMPERATURE    | CELSIUS              | MEASUREMENT      | 34351                                           |
+| Solis Battery Installed Capacity (BMS)                    |                | Ah                   | MEASUREMENT      | 34360, 34361                                    |
+| Solis Battery Cycles (BMS)                                |                |                      | TOTAL_INCREASING | 34362                                           |
+| Solis Battery Parallel Connections (BMS)                  |                |                      | MEASUREMENT      | 34363                                           |
+| Solis Battery Cells per Module (BMS)                      |                |                      | MEASUREMENT      | 34364                                           |
+| Solis Battery Modules in Series (BMS)                     |                |                      | MEASUREMENT      | 34365                                           |
 | Solis Battery 2 Power                                     | POWER          | WATT                 | MEASUREMENT      | 34368, 34369                                    |
+| Solis Battery 2 Discharge Voltage Limitation (BMS)        | VOLTAGE        | VOLT                 | MEASUREMENT      | 34371                                           |
+| Solis Battery 2 BMS State                                 |                |                      |                  | 34372                                           |
 | Solis Battery 2 Min Cell Voltage (BMS)                    | VOLTAGE        | VOLT                 | MEASUREMENT      | 34373                                           |
 | Solis Battery 2 Max Cell Voltage (BMS)                    | VOLTAGE        | VOLT                 | MEASUREMENT      | 34374                                           |
 | Solis Battery 2 Min Cell Temperature (BMS)                | TEMPERATURE    | CELSIUS              | MEASUREMENT      | 34375                                           |

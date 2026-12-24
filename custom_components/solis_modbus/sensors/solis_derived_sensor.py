@@ -19,9 +19,24 @@ FLEXIBLE_EXPORT_OFF = "Off"
 FLEXIBLE_EXPORT_ACTIVE = "Active"
 FLEXIBLE_EXPORT_BLOCKED = "Export Blocked"
 
+# BMS status of battery 1 (34347) and battery 2 (34372). Bits per protocol Ver 3.4;
+# the others are reserved.
+BMS_STATUS_REGISTERS = frozenset({34347, 34372})
+BMS_STATUS_NORMAL = "Normal"
+BMS_STATUS_FLAGS = (
+    (0, "Charge Prohibited"),
+    (1, "Discharge Prohibited"),
+    (2, "Forced Charge Requested"),
+)
+
 # Wire addresses of DC Voltage 5-15 (doc 3504-3514) on multi-MPPT string inverters;
 # MPPT 1-4 use the classic 3021-3028 path.
 MULTI_MPPT_VOLTAGE_REGISTERS = frozenset(range(3503, 3514))
+
+
+def decode_bms_status(value: int) -> str:
+    """Text for a BMS status word: the flags that are set, or "Normal"."""
+    return ", ".join(text for bit, text in BMS_STATUS_FLAGS if value >> bit & 1) or BMS_STATUS_NORMAL
 
 
 class SolisDerivedSensor(RestoreSensor, SensorEntity):
@@ -241,6 +256,18 @@ class SolisDerivedSensor(RestoreSensor, SensorEntity):
                     power = abs(split_s32([self._received_values[high], self._received_values[low]]))
                     total += -power if int(self._received_values[direction]) == 0 else power
                 new_value = total
+
+            if self._register[0] in BMS_STATUS_REGISTERS:
+                status = int(self._received_values[self._register[0]])
+                if self.base_sensor.is_unreported([status]):
+                    # No battery data behind the 0: unknown, not "Normal".
+                    self._attr_available = True
+                    self._attr_native_value = None
+                    self._state = None
+                    self.schedule_update_ha_state()
+                    self._received_values.clear()
+                    return
+                new_value = decode_bms_status(status)
 
             if 43292 in self._register:
                 # 0x00AA = Flexible Export on: export follows the 43291 limit instead of 43074.

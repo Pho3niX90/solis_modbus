@@ -1383,17 +1383,33 @@ hybrid_sensors = [
         ],
     },
     {
-        # Battery 1 cell extremes reported by its BMS (#573). Same layout as the
-        # battery-2 block 34373-34376 (+25).
-        "register_start": 34348,
+        # Battery 1 discharge voltage limit, status (#606) and cell extremes (#573)
+        # reported by its BMS. Same layout as the battery-2 block 34371-34376 (+25).
+        # A BMS that doesn't send a value leaves it at 0, hence "zero_valid_with": 0 V is
+        # never real, and 0 °C only when the cell voltages are there too.
+        "register_start": 34346,
         "poll_speed": PollSpeed.NORMAL,
         "feature_requirement": [InverterFeature.BATTERY],
         "entities": [
+            {
+                "name": "Battery Discharge Voltage Limitation (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery_discharge_voltage_limitation_bms",
+                "register": ["34346"],
+                "zero_valid_with": [],
+                "device_class": SensorDeviceClass.VOLTAGE,
+                "multiplier": 0.1,
+                "unit_of_measurement": UnitOfElectricPotential.VOLT,
+                "state_class": SensorStateClass.MEASUREMENT,
+            },
+            # BMS status bits, decoded by the derived "Battery BMS State".
+            {"type": "reserve", "register": ["34347"]},
             {
                 "name": "Battery Min Cell Voltage (BMS)",
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery_min_cell_voltage_bms",
                 "register": ["34348"],
+                "zero_valid_with": [],
                 "device_class": SensorDeviceClass.VOLTAGE,
                 "multiplier": 0.001,
                 "unit_of_measurement": UnitOfElectricPotential.VOLT,
@@ -1404,6 +1420,7 @@ hybrid_sensors = [
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery_max_cell_voltage_bms",
                 "register": ["34349"],
+                "zero_valid_with": [],
                 "device_class": SensorDeviceClass.VOLTAGE,
                 "multiplier": 0.001,
                 "unit_of_measurement": UnitOfElectricPotential.VOLT,
@@ -1414,6 +1431,7 @@ hybrid_sensors = [
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery_min_cell_temperature_bms",
                 "register": ["34350"],
+                "zero_valid_with": [34348, 34349],
                 "device_class": SensorDeviceClass.TEMPERATURE,
                 "multiplier": 0.1,
                 "unit_of_measurement": UnitOfTemperature.CELSIUS,
@@ -1425,6 +1443,7 @@ hybrid_sensors = [
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery_max_cell_temperature_bms",
                 "register": ["34351"],
+                "zero_valid_with": [34348, 34349],
                 "device_class": SensorDeviceClass.TEMPERATURE,
                 "multiplier": 0.1,
                 "unit_of_measurement": UnitOfTemperature.CELSIUS,
@@ -1434,16 +1453,30 @@ hybrid_sensors = [
         ],
     },
     {
-        # Battery 2 cell extremes reported by its BMS.
-        "register_start": 34373,
+        # Battery 2 discharge voltage limit, status and cell extremes reported by its BMS.
+        "register_start": 34371,
         "poll_speed": PollSpeed.NORMAL,
         "feature_requirement": [InverterFeature.BATTERY2],
         "entities": [
+            {
+                "name": "Battery 2 Discharge Voltage Limitation (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery2_discharge_voltage_limitation_bms",
+                "register": ["34371"],
+                "zero_valid_with": [],
+                "device_class": SensorDeviceClass.VOLTAGE,
+                "multiplier": 0.1,
+                "unit_of_measurement": UnitOfElectricPotential.VOLT,
+                "state_class": SensorStateClass.MEASUREMENT,
+            },
+            # BMS status bits, decoded by the derived "Battery 2 BMS State" (34288 is a separate status word).
+            {"type": "reserve", "register": ["34372"]},
             {
                 "name": "Battery 2 Min Cell Voltage (BMS)",
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery2_min_cell_voltage_bms",
                 "register": ["34373"],
+                "zero_valid_with": [],
                 "device_class": SensorDeviceClass.VOLTAGE,
                 "multiplier": 0.001,
                 "unit_of_measurement": UnitOfElectricPotential.VOLT,
@@ -1454,6 +1487,7 @@ hybrid_sensors = [
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery2_max_cell_voltage_bms",
                 "register": ["34374"],
+                "zero_valid_with": [],
                 "device_class": SensorDeviceClass.VOLTAGE,
                 "multiplier": 0.001,
                 "unit_of_measurement": UnitOfElectricPotential.VOLT,
@@ -1464,6 +1498,7 @@ hybrid_sensors = [
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery2_min_cell_temperature_bms",
                 "register": ["34375"],
+                "zero_valid_with": [34373, 34374],
                 "device_class": SensorDeviceClass.TEMPERATURE,
                 "multiplier": 0.1,
                 "unit_of_measurement": UnitOfTemperature.CELSIUS,
@@ -1475,6 +1510,7 @@ hybrid_sensors = [
                 "category": Category.BATTERY_INFORMATION,
                 "unique": "solis_modbus_inverter_battery2_max_cell_temperature_bms",
                 "register": ["34376"],
+                "zero_valid_with": [34373, 34374],
                 "device_class": SensorDeviceClass.TEMPERATURE,
                 "multiplier": 0.1,
                 "unit_of_measurement": UnitOfTemperature.CELSIUS,
@@ -4902,7 +4938,7 @@ hybrid_sensors = [
                 # Spec: "OverDischarge Hysteresis SOC" (Ver 3.4 and ESINV-33000ID V3.1). Discharge
                 # resumes once SOC exceeds Overdischarge SOC (43011) + this; SolisCloud shows the sum
                 # as "Recover SOC" (#596). 43811 is the Battery 2 copy: it reads the same value but
-                # ignored writes on a single-battery S6-EH3P. Own group, kept last: older models may not have it,
+                # ignored writes on a single-battery S6-EH3P. Own group near the end: older models may not have it,
                 # and an unanswered read ends the poll batch.
                 "name": "Recover SOC Offset",
                 "category": Category.BATTERY_SETTING,
@@ -4917,6 +4953,67 @@ hybrid_sensors = [
                 "max": 20,
                 "step": 1,
             }
+        ],
+    },
+    {
+        # Battery 1 pack details from its BMS (#606; ESINV-33000ID V3.1). Own group, kept
+        # last: Ver 3.4 doesn't list these, so firmware without them must not disturb the
+        # cell block 34346-34351, and an unanswered read ends the poll batch. The cell
+        # locations in between (34352-34359) are left out: their encoding is undocumented.
+        # Battery 2 has no documented equivalent.
+        "register_start": 34360,
+        "poll_speed": PollSpeed.SLOW,
+        "feature_requirement": [InverterFeature.BATTERY],
+        "entities": [
+            {
+                "name": "Battery Installed Capacity (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery_installed_capacity_bms",
+                "register": ["34360", "34361"],
+                "zero_valid_with": [],
+                "multiplier": 0,
+                "unit_of_measurement": "Ah",
+                "state_class": SensorStateClass.MEASUREMENT,
+                "data_type": DataType.U32,
+            },
+            {
+                # "total" in the unique ID marks a lifetime counter: a stray 0 is ignored
+                # instead of being recorded as a reset (#540).
+                "name": "Battery Cycles (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery_total_cycles_bms",
+                "register": ["34362"],
+                "zero_valid_with": [34360, 34361, 34364, 34365],
+                "multiplier": 0,
+                "state_class": SensorStateClass.TOTAL_INCREASING,
+            },
+            {
+                "name": "Battery Parallel Connections (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery_parallel_connections_bms",
+                "register": ["34363"],
+                "zero_valid_with": [34360, 34361, 34362, 34364, 34365],
+                "multiplier": 0,
+                "state_class": SensorStateClass.MEASUREMENT,
+            },
+            {
+                "name": "Battery Cells per Module (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery_cells_per_module_bms",
+                "register": ["34364"],
+                "zero_valid_with": [],
+                "multiplier": 0,
+                "state_class": SensorStateClass.MEASUREMENT,
+            },
+            {
+                "name": "Battery Modules in Series (BMS)",
+                "category": Category.BATTERY_INFORMATION,
+                "unique": "solis_modbus_inverter_battery_modules_in_series_bms",
+                "register": ["34365"],
+                "zero_valid_with": [],
+                "multiplier": 0,
+                "state_class": SensorStateClass.MEASUREMENT,
+            },
         ],
     },
 ]
@@ -5024,6 +5121,22 @@ hybrid_sensors_derived = [
         "unit_of_measurement": UnitOfPower.WATT,
         "state_class": SensorStateClass.MEASUREMENT,
         "register": ["33149", "33150", "33135"],
+    },
+    {
+        "name": "Battery BMS State",
+        "category": Category.BATTERY_INFORMATION,
+        "unique": "solis_modbus_inverter_battery_bms_state",
+        "multiplier": 0,
+        "register": ["34347"],
+        "zero_valid_with": [34346, 34348, 34349],
+    },
+    {
+        "name": "Battery 2 BMS State",
+        "category": Category.BATTERY_INFORMATION,
+        "unique": "solis_modbus_inverter_battery2_bms_state",
+        "multiplier": 0,
+        "register": ["34372"],
+        "zero_valid_with": [34371, 34373, 34374],
     },
     {
         # Only created with the second battery enabled: 34278/34368 are polled
