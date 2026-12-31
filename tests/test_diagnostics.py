@@ -96,10 +96,9 @@ async def test_diagnostics_without_runtime_data():
 
 
 async def test_diagnostics_show_serial_line_counters_for_a_resync_framer(hass_with_cache):
-    from pymodbus.pdu import DecodePDU
-    from pymodbus.pdu.register_message import ReadInputRegistersRequest
+    from pymodbus_compat import ReadInputRegistersRequest
 
-    from custom_components.solis_modbus.rtu_framer import EarlyEnd, ResyncFramerRTU
+    from custom_components.solis_modbus.rtu_framer import EarlyEnd, ResyncFramerRTU, create_decoder
 
     now_s = [10.0]
     timers = []
@@ -109,7 +108,7 @@ async def test_diagnostics_show_serial_line_counters_for_a_resync_framer(hass_wi
         return MagicMock()
 
     framer = ResyncFramerRTU(
-        DecodePDU(False),
+        create_decoder(),
         clock=lambda: now_s[0],
         early_end=EarlyEnd(9600, 0.31, lambda: lambda: None),
         call_later=call_later,

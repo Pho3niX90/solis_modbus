@@ -29,7 +29,16 @@ from dataclasses import dataclass
 
 from pymodbus.exceptions import ModbusException
 from pymodbus.framer import FramerRTU
-from pymodbus.pdu import ModbusPDU
+
+try:
+    from pymodbus.pdu import DecodePDU, ModbusPDU
+
+    DefinePDU = None
+except ImportError:  # pymodbus 3.17+: DecodePDU is gone, PDU classes are looked up on DefinePDU
+    from pymodbus.pdu import DefinePDU
+    from pymodbus.pdu import ModbusPdu as ModbusPDU
+
+    DecodePDU = None
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,6 +54,38 @@ FIRST_BYTE_DEADLINE_S = 0.5
 
 
 Scheduler = Callable[[float, Callable[[], None]], asyncio.TimerHandle | None]
+
+
+class DefinePDUDecoder:
+    """The part of pymodbus's former client-side `DecodePDU` the framer uses, on top of `DefinePDU` (pymodbus 3.17+)."""
+
+    def calculateRtuFrameSize(self, data: bytes) -> int:  # noqa: N802 - pymodbus API name
+        """RTU frame size of the frame starting at `data[0]` (its device id), 0 for an unknown function code.
+
+        Raises IndexError while bytes the size depends on have not arrived yet.
+        """
+        if not (pdu_class := DefinePDU.lookupPduClass(data)):
+            return 0
+        if not (size := pdu_class.calculatePduSize(False, data)):
+            raise IndexError("not enough bytes to size the frame")
+        return size + _CRC_BYTES
+
+    def decode(self, data: bytes) -> ModbusPDU | None:
+        """Decode `data` (function code and payload, without device id and CRC), None if it is not a valid answer."""
+        adu = b"\x00" + data  # 3.17 PDUs include the device id; the framer sets the real one on the result
+        pdu_class = DefinePDU.lookupPduClass(adu)
+        if not pdu_class or pdu_class.calculatePduSize(False, adu) != len(adu):
+            return None
+        if data[0] & _EXCEPTION_RESPONSE_FLAG:
+            pdu = pdu_class(0, data[0], data[1])
+        else:
+            pdu = pdu_class(False, 0)
+        return None if pdu.from_bytes(adu) else pdu
+
+
+def create_decoder():
+    """Create the decoder for answers (not requests) that fits the installed pymodbus."""
+    return DefinePDUDecoder() if DecodePDU is None else DecodePDU(False)
 
 
 def _pdu_frame_size(decoder, data: bytes) -> int | None:
@@ -102,7 +143,11 @@ class ResyncFramerRTU(FramerRTU):
         call_later: Scheduler = loop_call_later,
     ) -> None:
         """Create the framer; `clock` (monotonic seconds) and `call_later` are parameters so tests can drive them."""
-        super().__init__(decoder)
+        if DecodePDU is None:  # pymodbus 3.17+: the stock framer takes (is_request, get_mcb) and has no decoder
+            super().__init__(False, None)
+            self.decoder = decoder
+        else:
+            super().__init__(decoder)
         self._clock = clock
         self._early_end = early_end
         self._call_later = call_later
