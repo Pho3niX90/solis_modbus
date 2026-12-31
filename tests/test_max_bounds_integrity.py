@@ -261,3 +261,15 @@ class TestIssue351:
         assert sensor.min_value == sensor.protocol_min
         assert sensor.min_value < 0
         assert sensor.device_limit == 20000
+
+
+class TestIssue610:
+    """Peak Max Usable Grid Power is a grid-side setpoint; a 15 kW literal capped a 30 kW site."""
+
+    def test_a_25kw_grid_limit_is_settable(self):
+        """The reproduction from #610: HA rejected 25000 W with "less than or equal to 15000"."""
+        entity = next(e for e in ENTITIES if e["register"] == ["43488"])
+        sensor = _build(entity, _controller())
+
+        assert sensor.min_value <= 25000 <= sensor.max_value
+        assert sensor.max_value == sensor.protocol_max
