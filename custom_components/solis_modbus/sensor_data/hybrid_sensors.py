@@ -4427,10 +4427,8 @@ hybrid_sensors = [
                 "state_class": SensorStateClass.MEASUREMENT,
                 "editable": True,
                 "min": 0,
-                # SUSPECT: grid-side, so the inverter rating is the wrong bound by construction
-                # (#438) — yet 15000 would cap a 20 kW site. Same shape as 43074 before it was
-                # raised; no reporter yet. Revisit with 43291.
-                "max": 15000,
+                # No "max": protocol ceiling. Grid-side, so the inverter rating is not the
+                # bound (#438), and the old 15000 literal capped a 30 kW system (#610).
             },
         ],
     },
@@ -4466,7 +4464,8 @@ hybrid_sensors = [
                 # read-only sensor stays, since 0 W here silently blocks export (#499).
                 "registry_enabled": False,
                 "min": 0,
-                # SUSPECT: grid-side export limit capped at 15000 — see 43488.
+                # SUSPECT: grid-side export limit capped at 15000, the literal 43488 carried
+                # until #610; no reporter for this register yet.
                 "max": 15000,
                 "default": 0,
                 "state_class": SensorStateClass.MEASUREMENT,
