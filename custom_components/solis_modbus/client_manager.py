@@ -4,10 +4,9 @@ import time
 
 from pymodbus.client import AsyncModbusSerialClient, AsyncModbusTcpClient
 from pymodbus.framer import FramerRTU, FramerType
-from pymodbus.pdu import DecodePDU
 
 from custom_components.solis_modbus.const import CONN_TYPE_RTU_TCP, CONN_TYPE_SERIAL, CONN_TYPE_TCP
-from custom_components.solis_modbus.rtu_framer import EarlyEnd, ResyncFramerRTU
+from custom_components.solis_modbus.rtu_framer import EarlyEnd, ResyncFramerRTU, create_decoder
 from custom_components.solis_modbus.serial_proxy import SerialProxyClient, is_serial_proxy
 
 _LOGGER = logging.getLogger(__name__)
@@ -71,7 +70,7 @@ def create_tcp_client(host: str, port: int, *, rtu: bool = False) -> AsyncModbus
         # `ctx.framer` is a plain attribute of pymodbus's transaction manager (3.11.4 - 3.13.1).
         framer = getattr(getattr(client, "ctx", None), "framer", None)
         if isinstance(framer, FramerRTU):
-            client.ctx.framer = ResyncFramerRTU(DecodePDU(False))
+            client.ctx.framer = ResyncFramerRTU(create_decoder())
         else:
             _LOGGER.warning("pymodbus RTU-over-TCP client has no RTU framer to replace (%s); keeping its stock framer", type(framer).__name__)
     return client
@@ -112,7 +111,7 @@ def create_serial_client(serial_port: str, baudrate: int, bytesize: int, parity:
     # `ctx.framer` is a plain attribute of pymodbus's transaction manager (3.11.4 - 3.13.1).
     framer = getattr(getattr(client, "ctx", None), "framer", None)
     if isinstance(framer, FramerRTU):
-        client.ctx.framer = ResyncFramerRTU(DecodePDU(False), early_end=EarlyEnd(baudrate, MIN_INTER_FRAME_MS / 1000, capture_attempt))
+        client.ctx.framer = ResyncFramerRTU(create_decoder(), early_end=EarlyEnd(baudrate, MIN_INTER_FRAME_MS / 1000, capture_attempt))
     else:
         _LOGGER.warning("pymodbus serial client has no RTU framer to replace (%s); keeping its stock framer", type(framer).__name__)
     return client
