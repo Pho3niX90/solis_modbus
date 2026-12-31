@@ -8,15 +8,16 @@ buffer over, cut the consumed length). The vectors were captured on a live RS-48
 import pytest
 from pymodbus.exceptions import ModbusIOException
 from pymodbus.framer import FramerRTU
-from pymodbus.pdu import DecodePDU
-from pymodbus.pdu.register_message import (
+from pymodbus_compat import (
+    STOCK_FRAMER_ARGS,
+    STOCK_FRAMER_HUNTS,
     ReadHoldingRegistersRequest,
     ReadInputRegistersRequest,
     WriteMultipleRegistersRequest,
     WriteMultipleRegistersResponse,
 )
 
-from custom_components.solis_modbus.rtu_framer import FIRST_BYTE_DEADLINE_S, EarlyEnd, ResyncFramerRTU
+from custom_components.solis_modbus.rtu_framer import FIRST_BYTE_DEADLINE_S, EarlyEnd, ResyncFramerRTU, create_decoder
 
 DEVICE_ID = 1
 
@@ -40,7 +41,7 @@ def write_request(dev_id: int = DEVICE_ID) -> WriteMultipleRegistersRequest:
 
 def framer_after(request) -> ResyncFramerRTU:
     """A framer that has just sent `request`."""
-    framer = ResyncFramerRTU(DecodePDU(False))
+    framer = ResyncFramerRTU(create_decoder())
     framer.buildFrame(request)
     return framer
 
@@ -105,7 +106,7 @@ def test_bit_slipped_answer_yields_no_frame_and_consumes_everything(deliver):
 
 
 def test_bit_slipped_answer_without_pending_request_yields_no_frame_and_consumes_everything():
-    pdu, left_over = receive(ResyncFramerRTU(DecodePDU(False)), whole(BIT_SLIPPED))
+    pdu, left_over = receive(ResyncFramerRTU(create_decoder()), whole(BIT_SLIPPED))
 
     assert pdu is None
     assert left_over == b""
@@ -198,7 +199,7 @@ def test_answer_with_wrong_crc_is_not_decoded():
 
 
 def test_without_pending_request_any_known_function_code_is_accepted_for_the_expected_device():
-    framer = ResyncFramerRTU(DecodePDU(False))
+    framer = ResyncFramerRTU(create_decoder())
 
     pdu, _ = receive(framer, whole(READ_ANSWER_WITH_JUNK))
 
@@ -207,7 +208,7 @@ def test_without_pending_request_any_known_function_code_is_accepted_for_the_exp
 
 def test_function_code_with_sub_function_cut_short_waits_for_more_data():
     """Without a pending request, `01 18` (function 24) must not raise out of the transport callback."""
-    framer = ResyncFramerRTU(DecodePDU(False))
+    framer = ResyncFramerRTU(create_decoder())
 
     used_len, pdu = framer.handleFrame(bytes.fromhex("01 18"), DEVICE_ID, 0)
 
@@ -215,7 +216,7 @@ def test_function_code_with_sub_function_cut_short_waits_for_more_data():
 
 
 def test_unknown_function_code_without_pending_request_is_junk():
-    framer = ResyncFramerRTU(DecodePDU(False))
+    framer = ResyncFramerRTU(create_decoder())
 
     pdu, left_over = receive(framer, whole(bytes.fromhex("01 55 00 00 00 00")))
 
@@ -236,18 +237,19 @@ def test_next_request_after_an_answer_decodes_its_own_answer():
 def test_request_frame_is_the_stock_rtu_frame():
     request = ReadHoldingRegistersRequest(dev_id=DEVICE_ID, address=43000, count=4)
 
-    ours = ResyncFramerRTU(DecodePDU(False)).buildFrame(request)
-    stock = FramerRTU(DecodePDU(False)).buildFrame(request)
+    ours = ResyncFramerRTU(create_decoder()).buildFrame(request)
+    stock = FramerRTU(*STOCK_FRAMER_ARGS).buildFrame(request)
 
     assert ours == stock
 
 
+@pytest.mark.skipif(STOCK_FRAMER_HUNTS, reason="the stock framer of pymodbus 3.17+ skips leading junk itself")
 def test_stock_framer_loses_the_write_ack_behind_a_junk_byte():
     """Pins the defect this framer works around: the stock framer never decodes the ack behind the junk byte."""
-    stock = FramerRTU(DecodePDU(False))
+    stock = FramerRTU(*STOCK_FRAMER_ARGS)
 
     pdu, _ = receive(stock, whole(WRITE_ACK_WITH_JUNK))
-    pdu_bytewise, _ = receive(FramerRTU(DecodePDU(False)), one_byte_per_call(WRITE_ACK_WITH_JUNK))
+    pdu_bytewise, _ = receive(FramerRTU(*STOCK_FRAMER_ARGS), one_byte_per_call(WRITE_ACK_WITH_JUNK))
 
     assert pdu is None
     assert pdu_bytewise is None
@@ -366,7 +368,7 @@ class EarlyEndRig:
         self.scheduler = FakeScheduler()
         self.attempts = Attempts()
         self.framer = ResyncFramerRTU(
-            DecodePDU(False),
+            create_decoder(),
             clock=self.scheduler.clock,
             early_end=EarlyEnd(BAUDRATE, SILENCE_S, self.attempts.capture_attempt),
             call_later=self.scheduler.call_later,
@@ -546,7 +548,7 @@ def test_first_byte_latency_keeps_the_maximum_over_attempts():
 
 def test_without_a_running_event_loop_the_framer_works_and_arms_no_timer():
     attempts = Attempts()
-    framer = ResyncFramerRTU(DecodePDU(False), early_end=EarlyEnd(BAUDRATE, SILENCE_S, attempts.capture_attempt))
+    framer = ResyncFramerRTU(create_decoder(), early_end=EarlyEnd(BAUDRATE, SILENCE_S, attempts.capture_attempt))
     framer.buildFrame(read_input_request())
 
     used_len, pdu = framer.handleFrame(BIT_SLIPPED, DEVICE_ID, 0)
@@ -561,7 +563,7 @@ class StubDecoder316:
     """pymodbus >= 3.16.2-shaped decoder: no `lookupPduClass`, sizer on the decoder, `decode` raises on error."""
 
     def __init__(self) -> None:
-        self._real = DecodePDU(False)
+        self._real = create_decoder()
 
     def calculateRtuFrameSize(self, data: bytes) -> int:  # noqa: N802 - pymodbus API name
         function_code = data[1]

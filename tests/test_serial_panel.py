@@ -150,7 +150,7 @@ async def test_validate_config_probes_serial_port_with_the_resync_framer_and_ser
     from unittest.mock import AsyncMock, MagicMock
 
     from pymodbus.framer import FramerRTU
-    from pymodbus.pdu import DecodePDU
+    from pymodbus_compat import STOCK_FRAMER_ARGS
 
     from custom_components.solis_modbus.rtu_framer import ResyncFramerRTU
 
@@ -159,7 +159,7 @@ async def test_validate_config_probes_serial_port_with_the_resync_framer_and_ser
     class FakeSerialClient:
         def __init__(self, **kwargs):
             self.kwargs = kwargs
-            self.ctx = MagicMock(framer=FramerRTU(DecodePDU(False)))
+            self.ctx = MagicMock(framer=FramerRTU(*STOCK_FRAMER_ARGS))
             self.connected = True
             self.connect = AsyncMock()
             self.close = MagicMock()

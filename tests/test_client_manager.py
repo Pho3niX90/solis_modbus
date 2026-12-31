@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pymodbus import FramerType
 from pymodbus.framer import FramerRTU
-from pymodbus.pdu.register_message import ReadInputRegistersRequest
+from pymodbus_compat import ReadInputRegistersRequest
 
 from custom_components.solis_modbus import client_manager
 from custom_components.solis_modbus.client_manager import MIN_INTER_FRAME_MS, ModbusClientManager, connection_key, create_serial_client, create_tcp_client
@@ -301,7 +301,7 @@ async def test_serial_client_resends_310_ms_after_a_bad_answer_instead_of_waitin
 
     assert MIN_INTER_FRAME_MS / 1000 - 0.01 <= resend_after_s < BACKSTOP_S - 0.5, "resent after the line silence, well before the client timeout"
     assert response.registers == [0xAA55]
-    assert response.retries == 1
+    assert len(line.sent_at_s) == 2, "exactly one resend"
     assert ctx.framer.attempts_bad_answer == 1
 
 
